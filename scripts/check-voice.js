@@ -1,57 +1,77 @@
 // Run: npm run check-voice
-// Checks the Deepgram and ElevenLabs keys (or Sprites connectors) work.
+// Checks that speaking and listening work, through API keys in .env or
+// Sprites connectors, and shows who voices which character.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { loadEnv } from '../src/store.js';
 loadEnv();
 const { makeVoice } = await import('../src/voice.js');
-const { discover } = await import('../src/gateway.js');
 
-async function resolve(name, keyEnv, direct, auth) {
-  if (process.env[keyEnv]) return { base: direct, headers: auth(process.env[keyEnv]), via: 'API key in .env' };
+// A throwaway cache, so every check makes a real request.
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'check-voice-'));
+const voice = makeVoice({ cacheDir: tmp });
+const st = await voice.status();
+const deepgramVia = st.listen?.match(/\((.+)\)/)?.[1];
+let listens = false;
+let speaks = null;
+
+// Deepgram: speak a line, then transcribe that clip (tests /v1/speak and /v1/listen).
+if (!deepgramVia) {
+  console.log('✗ Deepgram: not set up (add DEEPGRAM_API_KEY to .env, or a Deepgram connector on the Sprite)');
+} else {
   try {
-    return { base: await discover(name), headers: {}, via: 'Sprites connector' };
-  } catch {
-    return null;
+    const audio = await voice.speak('Ready for battle.', { persona: 'riker', only: 'deepgram' });
+    console.log(`✓ Deepgram speech works via ${deepgramVia} (${audio.length} bytes of audio)`);
+    speaks = 'deepgram';
+    try {
+      const heard = await voice.listen(audio, 'audio/mpeg', ['Commander']);
+      console.log(`✓ Deepgram listening works: it heard "${heard}"`);
+      listens = true;
+    } catch (e) {
+      console.log(`✗ Deepgram listening failed: ${e.message}`);
+    }
+  } catch (e) {
+    console.log(`✗ Deepgram speech failed via ${deepgramVia}: ${e.message}`);
   }
 }
 
-let ok = true;
-const dg = await resolve('deepgram', 'DEEPGRAM_API_KEY', 'https://api.deepgram.com', (k) => ({ Authorization: `Token ${k}` }));
-if (!dg) {
-  console.log('✗ Deepgram: not set up (add DEEPGRAM_API_KEY to .env, or a Deepgram connector on the Sprite)');
-  ok = false;
-} else {
-  const res = await fetch(`${dg.base}/v1/projects`, { headers: dg.headers }).catch((e) => ({ ok: false, status: e.message }));
-  console.log(res.ok ? `✓ Deepgram works (${dg.via})` : `✗ Deepgram rejected the request (${res.status}) via ${dg.via}. Check the key.`);
-  ok &&= res.ok;
-}
-
-const voice = makeVoice();
-const st = await voice.status();
-if (!st.speak?.startsWith('elevenlabs')) {
-  if (process.env.ELEVENLABS_API_KEY === '') console.log('✗ ElevenLabs: ELEVENLABS_API_KEY is in .env but has no value after the = sign.');
-  else console.log('✗ ElevenLabs: not set up (add ELEVENLABS_API_KEY to .env, or an ElevenLabs connector on the Sprite)');
-  ok = false;
+// ElevenLabs: optional, nicer voices when it's allowed to speak.
+const elevenVia = st.speak?.startsWith('elevenlabs') ? st.speak.match(/\((.+)\)/)?.[1] : null;
+if (process.env.ELEVENLABS_API_KEY === '') {
+  console.log('· ElevenLabs: ELEVENLABS_API_KEY is in .env but has no value after the = sign.');
+} else if (!elevenVia) {
+  console.log('· ElevenLabs: not set up (optional: Deepgram can do the voices).');
 } else if (st.voiceError) {
   console.log(`✗ ElevenLabs couldn't list voices: ${st.voiceError}`);
-  ok = false;
 } else {
-  console.log(`✓ ElevenLabs works: ${st.voices.length} voices in your account. The cast:`);
-  const who = { riker: 'Commander Riker', weird_uncle: 'Your weird uncle', friendly: 'Friendly regular', focused: 'Focused grinder' };
-  for (const [persona, label] of Object.entries(who)) {
-    const c = await voice.cast(persona);
-    console.log(`   ${label.padEnd(18)} ${c.opponent?.name || '?'}${c.opponent?.description ? ` (${c.opponent.description})` : ''}`);
-  }
-  const coach = (await voice.cast('riker')).coach;
-  console.log(`   ${'The coach'.padEnd(18)} ${coach?.name || '?'}${coach?.description ? ` (${coach.description})` : ''}`);
-  console.log('   To recast someone, set VOICE_OPPONENT_ID or VOICE_COACH_ID in .env.');
   try {
-    const audio = await voice.speak('Ready.', { persona: 'riker', role: 'opponent' });
-    console.log(`✓ ElevenLabs speech works (${audio.length} bytes of audio)`);
+    const audio = await voice.speak('Ready.', { persona: 'riker', only: 'elevenlabs' });
+    console.log(`✓ ElevenLabs speech works via ${elevenVia} (${audio.length} bytes of audio)`);
+    speaks = 'elevenlabs';
   } catch (e) {
-    console.log(`✗ ElevenLabs speech failed: ${e.message}`);
-    ok = false;
+    if (/not supported/i.test(e.message)) {
+      console.log("· ElevenLabs is connected, but Fly's ElevenLabs connector doesn't allow text-to-speech");
+      console.log('  (it\'s built for ElevenLabs voice agents), so Deepgram does the voices.');
+    } else {
+      console.log(`✗ ElevenLabs speech failed: ${e.message}`);
+    }
   }
 }
+
+if (speaks) {
+  console.log(`\nThe cast (${speaks === 'elevenlabs' ? 'ElevenLabs' : 'Deepgram Aura-2'}):`);
+  const who = { riker: 'Commander Riker', weird_uncle: 'Your weird uncle', friendly: 'Friendly regular', focused: 'Focused grinder' };
+  const line = (label, v) => console.log(`   ${label.padEnd(18)} ${v?.name || '?'}${v?.description ? ` (${v.description.slice(0, 90)})` : ''}`);
+  for (const [persona, label] of Object.entries(who)) line(label, (await voice.cast(persona))?.opponent);
+  line('The coach', (await voice.cast('riker'))?.coach);
+  console.log(speaks === 'elevenlabs'
+    ? '   To recast someone, set VOICE_OPPONENT_ID or VOICE_COACH_ID in .env.'
+    : '   To recast someone, set DEEPGRAM_VOICE_OPPONENT or DEEPGRAM_VOICE_COACH in .env (e.g. aura-2-saturn-en).');
+}
+
+const ok = listens && !!speaks;
+console.log(ok ? '\nReady: voices and listening both work.' : '\nNot ready yet: see the ✗ lines above.');
 if (!ok && !process.env.DEEPGRAM_API_KEY && !process.env.ELEVENLABS_API_KEY) {
   // On a Sprite: show what the gateway offers, to spot naming or access problems.
   const { gatewayList, summarize } = await import('../src/gateway.js');
@@ -64,4 +84,5 @@ if (!ok && !process.env.DEEPGRAM_API_KEY && !process.env.ELEVENLABS_API_KEY) {
     console.log(`\nCouldn't read the Sprites gateway list (${e.message}). If you're not on a Sprite, add the keys to .env instead.`);
   }
 }
+fs.rmSync(tmp, { recursive: true, force: true });
 process.exit(ok ? 0 : 1);

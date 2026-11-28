@@ -610,6 +610,38 @@ await test('Deepgram transcribes with card names as keyterms', () =>
   ),
 );
 
+await test("on a Sprite: ElevenLabs' connector refuses speech, so Deepgram voices the cast", () =>
+  withEnv({
+    DEEPGRAM_API_KEY: undefined, ELEVENLABS_API_KEY: undefined,
+    ELEVENLABS_BASE_URL: 'https://api.sprites.dev/v1/gateway/elevenlabs/c1', DEEPGRAM_BASE_URL: 'https://api.sprites.dev/v1/gateway/deepgram/c2',
+    DEEPGRAM_VOICE_OPPONENT: undefined, DEEPGRAM_VOICE_COACH: undefined, DEEPGRAM_TTS_MODEL: undefined,
+  }, () =>
+    withFetch(
+      (url) => {
+        if (url.endsWith('/elevenlabs/c1/v1/voices')) return new Response(JSON.stringify({ voices: [{ voice_id: 'br', name: 'Brian', labels: { gender: 'male', accent: 'american' } }] }));
+        if (url.includes('/elevenlabs/c1/v1/text-to-speech/')) return new Response(JSON.stringify({ error: 'endpoint is not supported by the ElevenLabs connector' }), { status: 403 });
+        if (url.includes('/deepgram/c2/v1/speak')) return new Response(Buffer.from(`DG:${new URL(url).searchParams.get('model')}`));
+        return new Response('nope', { status: 404 });
+      },
+      async (calls) => {
+        const voice = makeVoice({ cacheDir: path.join(tmp, 'tts4') });
+        const log = console.log;
+        console.log = () => {};
+        const riker = await voice.speak('Deanna, you are bluffing.', { persona: 'riker_imzadi', role: 'opponent' }).finally(() => (console.log = log));
+        assert.equal(riker.toString(), 'DG:aura-2-zeus-en', 'Riker falls back to a deep male Deepgram voice');
+        assert.equal((await voice.speak('Count your mana first.', { persona: 'riker_imzadi', role: 'coach' })).toString(), 'DG:aura-2-harmonia-en');
+        assert.equal(calls.filter((c) => c.url.includes('/text-to-speech/')).length, 1, 'stops asking ElevenLabs after the refusal');
+        const st = await voice.status();
+        assert.equal(st.speak, 'deepgram (connector)');
+        const cast = await voice.cast('weird_uncle');
+        assert.equal(cast.provider, 'deepgram');
+        assert.equal(cast.opponent.id, 'aura-2-atlas-en');
+        assert.ok(calls.every((c) => !c.opts.headers?.Authorization && !c.opts.headers?.['xi-api-key']), 'no keys sent through connectors');
+      },
+    ),
+  ),
+);
+
 await test('no voice services: status says so and speak refuses', () =>
   withEnv({ DEEPGRAM_API_KEY: undefined, ELEVENLABS_API_KEY: undefined, DEEPGRAM_BASE_URL: undefined, ELEVENLABS_BASE_URL: undefined }, () =>
     withFetch(

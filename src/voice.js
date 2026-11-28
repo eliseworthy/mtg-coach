@@ -1,9 +1,12 @@
 // Voice in and out.
-//   Speaking: ElevenLabs (character voices), or Deepgram Aura as a fallback.
+//   Speaking: ElevenLabs character voices when it can speak, otherwise
+//             Deepgram Aura-2, with its own cast.
 //   Listening: Deepgram Nova-3, primed with the card names in play
 //              ("keyterms") so Magic cards get transcribed correctly.
 // On a Sprite both go through Sprites connectors (no keys on the machine).
-// Locally they use DEEPGRAM_API_KEY / ELEVENLABS_API_KEY from .env.
+// Fly's ElevenLabs connector is for voice agents and refuses text-to-speech,
+// so on a Sprite the speaking is Deepgram's (its connector allows /v1/listen
+// and /v1/speak). Locally they use DEEPGRAM_API_KEY / ELEVENLABS_API_KEY.
 // If neither is set up, the browser's built-in speech takes over.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -88,6 +91,25 @@ export function castVoice(voices, persona = 'friendly', role = 'opponent', { exc
   return [...voices].sort((a, b) => score(b) - score(a))[0] || null;
 }
 
+// The Deepgram Aura-2 cast. Override with DEEPGRAM_VOICE_OPPONENT /
+// DEEPGRAM_VOICE_COACH (e.g. aura-2-saturn-en). Voices:
+// https://developers.deepgram.com/docs/tts-models
+const ZEUS = { id: 'aura-2-zeus-en', name: 'Zeus', description: 'masculine, American, deep, smooth, trustworthy' };
+export const AURA_CASTING = {
+  riker: ZEUS,
+  riker_imzadi: ZEUS,
+  weird_uncle: { id: 'aura-2-atlas-en', name: 'Atlas', description: 'masculine, American, mature, enthusiastic, friendly' },
+  friendly: { id: 'aura-2-aries-en', name: 'Aries', description: 'masculine, American, warm, energetic' },
+  focused: { id: 'aura-2-draco-en', name: 'Draco', description: 'masculine, British, warm baritone' },
+  coach: { id: 'aura-2-harmonia-en', name: 'Harmonia', description: 'feminine, American, calm, clear, empathetic' },
+};
+
+export function castAura(persona = 'friendly', role = 'opponent') {
+  const env = role === 'coach' ? process.env.DEEPGRAM_VOICE_COACH : process.env.DEEPGRAM_VOICE_OPPONENT || process.env.DEEPGRAM_TTS_MODEL;
+  if (env) return { id: env, name: env.replace(/^aura-2-|-en$/g, ''), description: 'set in .env' };
+  return role === 'coach' ? AURA_CASTING.coach : AURA_CASTING[persona] || AURA_CASTING.friendly;
+}
+
 // Old name, kept for anything that still calls it.
 export const pickDefaultVoice = (voices) => castVoice(voices, 'riker', 'opponent');
 
@@ -131,6 +153,10 @@ export function makeVoice({ cacheDir = dataPath('tts') } = {}) {
     authHeader: (k) => ({ Authorization: `Token ${k}` }),
   });
   let voiceList = null;
+  // Set once ElevenLabs refuses to speak (Fly's connector does), so we stop
+  // asking and use Deepgram.
+  let elevenMute = null;
+  const elevenSpeaks = async () => !elevenMute && !!(await eleven.resolve());
 
   async function call(provider, path, init = {}, timeout = 30_000) {
     const p = await provider.resolve();
@@ -162,6 +188,48 @@ export function makeVoice({ cacheDir = dataPath('tts') } = {}) {
     return voiceList;
   }
 
+  function cached(parts, make) {
+    const file = `${cacheDir}/${crypto.createHash('sha1').update(parts.join('|')).digest('hex')}.mp3`;
+    if (fs.existsSync(file)) return fs.readFileSync(file);
+    return make().then((audio) => {
+      fs.mkdirSync(cacheDir, { recursive: true });
+      fs.writeFileSync(file, audio);
+      return audio;
+    });
+  }
+
+  async function speakEleven(clean, { voiceId, persona, role }) {
+    let voice = voiceId;
+    if (!voice) {
+      const voices = await listVoices();
+      const opponent = voices.find((v) => v.id === process.env.VOICE_OPPONENT_ID) || castVoice(voices, persona || 'friendly', 'opponent');
+      voice = role === 'coach'
+        ? (voices.find((v) => v.id === process.env.VOICE_COACH_ID) || castVoice(voices, persona || 'friendly', 'coach', { exclude: opponent?.id }))?.id
+        : opponent?.id;
+    }
+    if (!voice) throw new Error('No ElevenLabs voices in the account.');
+    const model = process.env.ELEVENLABS_MODEL || 'eleven_flash_v2_5';
+    return cached(['el', voice, model, clean], async () => {
+      const res = await call(eleven, `/v1/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
+        body: JSON.stringify({ text: clean, model_id: model }),
+      });
+      return Buffer.from(await res.arrayBuffer());
+    });
+  }
+
+  async function speakDeepgram(clean, model) {
+    return cached(['dg', model, model, clean], async () => {
+      const res = await call(deepgram, `/v1/speak?model=${encodeURIComponent(model)}&encoding=mp3`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: clean }),
+      });
+      return Buffer.from(await res.arrayBuffer());
+    });
+  }
+
   return {
     async status() {
       const [e, d] = await Promise.all([eleven.resolve(), deepgram.resolve()]);
@@ -175,7 +243,8 @@ export function makeVoice({ cacheDir = dataPath('tts') } = {}) {
         }
       }
       return {
-        speak: e ? `elevenlabs (${e.via})` : d ? `deepgram (${d.via})` : null,
+        speak: e && !elevenMute ? `elevenlabs (${e.via})` : d ? `deepgram (${d.via})` : null,
+        elevenMute,
         listen: d ? `deepgram (${d.via})` : null,
         voices: voices.map(({ labels, ...v }) => v),
         defaultVoice: castVoice(voices, 'riker')?.id || null,
@@ -185,47 +254,38 @@ export function makeVoice({ cacheDir = dataPath('tts') } = {}) {
 
     // Who plays whom, for a personality.
     async cast(persona) {
-      if (!(await eleven.resolve())) return null;
+      if (!(await elevenSpeaks())) {
+        if (!(await deepgram.resolve())) return null;
+        return { provider: 'deepgram', opponent: castAura(persona, 'opponent'), coach: castAura(persona, 'coach') };
+      }
       const voices = await listVoices();
       const opponent = voices.find((v) => v.id === process.env.VOICE_OPPONENT_ID) || castVoice(voices, persona, 'opponent');
       const coach = voices.find((v) => v.id === process.env.VOICE_COACH_ID) || castVoice(voices, persona, 'coach', { exclude: opponent?.id });
-      return { opponent, coach };
+      return { provider: 'elevenlabs', opponent, coach };
     },
 
     // Returns mp3 bytes. Cached on disk by voice + text, so repeated lines
     // ("Your turn.") cost nothing.
-    async speak(text, { voiceId, persona, role } = {}) {
+    // `only` ('elevenlabs' | 'deepgram') skips the fallback, for check-voice.
+    async speak(text, { voiceId, persona, role, only } = {}) {
       const clean = speechText(text).slice(0, 2500);
       if (!clean) throw Object.assign(new Error('Nothing to say.'), { status: 400 });
-      const useEleven = !!(await eleven.resolve());
-      if (!useEleven && !(await deepgram.resolve())) throw Object.assign(new Error('No voice service is set up.'), { status: 503 });
-      let voice = voiceId;
-      if (useEleven && !voice) {
-        const cast = await this.cast(persona || 'friendly');
-        voice = (role === 'coach' ? cast?.coach : cast?.opponent)?.id;
+      if (only === 'deepgram') return speakDeepgram(clean, castAura(persona, role === 'coach' ? 'coach' : 'opponent').id);
+      const hasDeepgram = only === 'elevenlabs' ? false : !!(await deepgram.resolve());
+      if (await elevenSpeaks()) {
+        try {
+          return await speakEleven(clean, { voiceId, persona, role });
+        } catch (e) {
+          // Fly's ElevenLabs connector answers 403 "endpoint is not supported".
+          if (/\b403\b/.test(e.message) && /not supported|not allowed|forbidden/i.test(e.message)) {
+            elevenMute = e.message;
+            console.log(`ElevenLabs can't speak here (${e.message.slice(0, 120)}). Using Deepgram voices.`);
+          }
+          if (!hasDeepgram) throw e;
+        }
       }
-      // Deepgram fallback: a man's voice for your opponent, a woman's for the coach.
-      if (!useEleven && role === 'coach' && !process.env.DEEPGRAM_TTS_MODEL) voice = 'aura-2-thalia-en';
-      const model = useEleven ? process.env.ELEVENLABS_MODEL || 'eleven_flash_v2_5' : voice || process.env.DEEPGRAM_TTS_MODEL || 'aura-2-apollo-en';
-      const key = crypto.createHash('sha1').update(`${useEleven ? 'el' : 'dg'}|${voice}|${model}|${clean}`).digest('hex');
-      const file = `${cacheDir}/${key}.mp3`;
-      if (fs.existsSync(file)) return fs.readFileSync(file);
-
-      const res = useEleven
-        ? await call(eleven, `/v1/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
-            body: JSON.stringify({ text: clean, model_id: model }),
-          })
-        : await call(deepgram, `/v1/speak?model=${encodeURIComponent(model)}&encoding=mp3`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: clean }),
-          });
-      const audio = Buffer.from(await res.arrayBuffer());
-      fs.mkdirSync(cacheDir, { recursive: true });
-      fs.writeFileSync(file, audio);
-      return audio;
+      if (!hasDeepgram) throw Object.assign(new Error('No voice service is set up.'), { status: 503 });
+      return speakDeepgram(clean, castAura(persona, role === 'coach' ? 'coach' : 'opponent').id);
     },
 
     async listen(audio, contentType, keyterms = []) {
