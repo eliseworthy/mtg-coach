@@ -634,7 +634,7 @@ await test('serves the UI and plays through the API', async () => {
   const port = 18000 + Math.floor(Math.random() * 1000);
   const child = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port), MOCK_LLM: '1', CARDS_OFFLINE: '1', DATA_DIR: tmp },
+    env: { ...process.env, PORT: String(port), MOCK_LLM: '1', CARDS_OFFLINE: '1', DATA_DIR: tmp, APP_PASSCODE: 'test-passcode' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -645,11 +645,15 @@ await test('serves the UI and plays through the API', async () => {
     for (let i = 0; i < 150 && !log.includes('listening'); i++) await new Promise((r) => setTimeout(r, 100));
     assert.match(log, /listening/, log);
     const html = await (await fetch(base)).text();
-    assert.match(html, /MTG Coach/);
+    assert.match(html, /Commander Commander Commander/);
     assert.equal((await fetch(`${base}/app.js`)).headers.get('content-type'), 'text/javascript; charset=utf-8');
     assert.equal((await fetch(`${base}/../server.js`)).status, 404);
 
-    const post = (p, b) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(async (r) => ({ status: r.status, data: await r.json() }));
+    // The server runs with a passcode, like a public Sprite does.
+    const PASS = { 'x-passcode': 'test-passcode' };
+    assert.equal((await fetch(`${base}/api/status`)).status, 401, 'API refuses requests without the passcode');
+    assert.equal((await fetch(`${base}/style.css`)).status, 200, 'the page and its styles never need the passcode');
+    const post = (p, b) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json', ...PASS }, body: JSON.stringify(b) }).then(async (r) => ({ status: r.status, data: await r.json() }));
     const bad = await post('/api/game', { agentDeck: '30 Forest' });
     assert.equal(bad.status, 400);
     const start = await post('/api/game', {
@@ -662,7 +666,7 @@ await test('serves the UI and plays through the API', async () => {
     assert.equal(start.data.view.agent.handCount, 7);
     const idle = async () => {
       for (let i = 0; i < 150; i++) {
-        const v = await (await fetch(`${base}/api/game`)).json();
+        const v = await (await fetch(`${base}/api/game`, { headers: PASS })).json();
         if (!v.busy) return v;
         await new Promise((r) => setTimeout(r, 100));
       }
@@ -705,7 +709,7 @@ await test('serves the UI and plays through the API', async () => {
     assert.ok(!JSON.stringify(savedGame.messages).includes('Hand (private'), "the opponent's history has no hand");
     assert.ok(JSON.stringify(savedGame.coachMessages).includes('Counterspell'));
 
-    const status = await (await fetch(`${base}/api/status`)).json();
+    const status = await (await fetch(`${base}/api/status`, { headers: PASS })).json();
     assert.equal(status.llm, 'mock');
     assert.equal(status.rulesLoaded, true);
   } finally {

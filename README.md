@@ -1,4 +1,6 @@
-# MTG Coach
+# Commander Commander Commander
+
+*Commander (his rank) · Commander (the Magic format) · commander (the one calling the shots): a commander for your Commander games, holding the rank of Commander.*
 
 **A Commander sparring partner that plays your real decks, coaches you as you go, and remembers how you play from one game to the next. It runs on its own Fly.io Sprite.**
 
@@ -56,7 +58,7 @@ Go to your org, then **Connectors → Add connection → Anthropic**, and paste 
 
 ```bash
 cd mtg-coach
-git init && git add . && git commit -m "MTG Coach starter"
+git init && git add . && git commit -m "Commander Commander Commander starter"
 gh repo create mtg-coach --public --source=. --push
 ```
 
@@ -130,7 +132,7 @@ In Moxfield, open a deck and choose **Export → Copy plain text** (the MTGA or 
 - **Weird Uncle Award bait:** the "weird uncle" personality is already in `src/prompts.js`. Lean into it.
 
 **Submission description (draft):**
-> MTG Coach is a personal Magic: The Gathering sparring partner that runs on a Fly.io Sprite. It plays one of your real Commander decks against you while you play another in paper, coaches you as you go, and keeps a notebook of your habits on the Sprite's disk, so it gets to know your play across games. Claude calls go through the Sprites Anthropic connector.
+> Commander Commander Commander is a personal Magic: The Gathering sparring partner that runs on a Fly.io Sprite. It plays one of your real Commander decks against you while you play another in paper, coaches you as you go, and keeps a notebook of your habits on the Sprite's disk, so it gets to know your play across games. Claude calls go through the Sprites Anthropic connector.
 
 ---
 

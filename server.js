@@ -1,4 +1,4 @@
-// MTG Coach — HTTP server. Runs on a Fly.io Sprite on port 8080.
+// Commander Commander Commander: HTTP server. Runs on a Fly.io Sprite on port 8080.
 // Zero dependencies: Node's http module + fetch.
 import http from 'node:http';
 import fs from 'node:fs';
@@ -294,5 +294,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`MTG Coach listening on :${PORT} — LLM: ${llm.mode}, rules ${rules.loaded ? 'loaded' : 'not loaded'}, ${Object.keys(cards.cards).length} cards cached`);
+  console.log(`Commander Commander Commander listening on :${PORT} — LLM: ${llm.mode}, rules ${rules.loaded ? 'loaded' : 'not loaded'}, ${Object.keys(cards.cards).length} cards cached`);
 });

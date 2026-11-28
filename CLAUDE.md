@@ -1,4 +1,4 @@
-# CLAUDE.md — MTG Coach
+# CLAUDE.md: Commander Commander Commander (repo and Sprite: mtg-coach)
 
 ## What this is
 An entry for Fly.io Hacksgiving 2026. The deadline is **Sunday Nov 29, 2026, 11:59pm PST**. The agent plays 1v1 Commander against a human who uses paper cards, coaches them, and remembers their habits across games. It runs on a Fly.io Sprite.

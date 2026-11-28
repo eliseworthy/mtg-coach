@@ -1,7 +1,7 @@
 {
   "name": "mtg-coach",
   "version": "0.1.0",
-  "description": "A Magic: The Gathering Commander sparring partner and coach that runs on a Fly.io Sprite.",
+  "description": "Commander Commander Commander: a Magic: The Gathering Commander opponent and coach that runs on a Fly.io Sprite.",
   "type": "module",
   "main": "server.js",
   "scripts": {

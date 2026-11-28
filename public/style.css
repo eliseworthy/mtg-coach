@@ -1,4 +1,4 @@
-/* MTG Coach: a holographic duel table on a starship.
+/* Commander Commander Commander: a holographic duel table on a starship.
    Magic as technology: deep-space glass consoles with brass fittings, chat
    bubbles that glow in each speaker's color, and a holo-projector ring in
    the middle of the table where your opponent's spells appear. */
@@ -107,6 +107,8 @@ button.link { background: none; border: none; box-shadow: none; padding: 2px; fo
   position: sticky; top: 0; z-index: 5;
 }
 .brand { font: 700 22px/1 var(--display); letter-spacing: .05em; color: var(--text); display: flex; align-items: center; gap: 12px; text-shadow: 0 0 18px rgba(95, 243, 255, .45); }
+.brand .short { display: none; }
+.brand .short sup { font-size: .6em; color: var(--cyan); margin-left: 1px; }
 .sigil { width: 22px; height: 20px; clip-path: var(--hex); background: radial-gradient(circle, #e8feff, var(--cyan) 45%, #1d6b8a); filter: drop-shadow(0 0 6px var(--cyan)); }
 .turn-info { flex: 1; display: flex; align-items: center; gap: 10px; }
 .turn-num { width: 40px; height: 35px; display: grid; place-items: center; clip-path: var(--hex); font: 700 16px/1 var(--display); color: #03141c; background: linear-gradient(135deg, #a8faff, var(--cyan-2)); }
@@ -125,6 +127,7 @@ button.link { background: none; border: none; box-shadow: none; padding: 2px; fo
 .setup-card::before, .side::before, .scroll::before, .composer::before { top: -1px; left: -1px; border-width: 2px 0 0 2px; border-top-left-radius: 14px; }
 .setup-card::after, .side::after, .scroll::after, .composer::after { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; border-bottom-right-radius: 14px; }
 .setup h1 { font: 700 42px/1.05 var(--display); letter-spacing: .02em; color: var(--text); margin: 0 0 10px; text-shadow: 0 0 24px rgba(95, 243, 255, .35); }
+.name-note { font: italic 15px/1.5 var(--body); color: var(--cyan); margin: -2px 0 14px; text-shadow: 0 0 12px rgba(95, 243, 255, .3); }
 .lede { font-size: 17.5px; line-height: 1.65; color: #c2cdf0; margin: 0 0 28px; max-width: 64ch; }
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
 .field > span, legend { font: 600 14px/1.2 var(--display); letter-spacing: .03em; color: var(--cyan); }
@@ -334,6 +337,8 @@ button.seal-btn { font: 700 18px/1 var(--display); letter-spacing: .06em; paddin
   .setup h1 { font-size: 32px; }
   .topbar { gap: 12px; padding: 8px 12px; }
   .brand { font-size: 17px; gap: 8px; }
+  .brand .full { display: none; }
+  .brand .short { display: inline; }
   .sigil { width: 16px; height: 14px; }
   .turn-num { width: 34px; height: 30px; font-size: 14px; }
   .turn-who { font-size: 13.5px; }
