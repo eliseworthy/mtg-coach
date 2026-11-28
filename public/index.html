@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MTG Coach</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect x=%223%22 y=%223%22 width=%2210%22 height=%2210%22 rx=%221%22 transform=%22rotate(45 8 8)%22 fill=%22%23e0b45a%22/%3E%3C/svg%3E">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="gem" aria-hidden="true"></span>MTG Coach</div>
+    <div id="turnInfo" class="turn-info"></div>
+    <div class="top-actions">
+      <button id="memoryBtn" class="ghost">What it knows about you</button>
+      <button id="newGameBtn" class="ghost">New game</button>
+    </div>
+  </header>
+
+  <!-- Setup -->
+  <section id="setup" class="setup hidden">
+    <div class="setup-card">
+      <h1>Sit down for a game</h1>
+      <p class="lede">Hand the agent one of your Commander decks, shuffle up the other in paper, and play. It tracks its own cards, follows yours as you call them out, and coaches you as you go.</p>
+
+      <form id="setupForm">
+        <label class="field">
+          <span>Your name</span>
+          <input name="playerName" placeholder="Cooper" autocomplete="name">
+        </label>
+
+        <div class="decks">
+          <fieldset>
+            <legend>The agent plays</legend>
+            <select class="saved" data-target="agentDeck"><option value="">Saved decks…</option></select>
+            <textarea name="agentDeck" rows="9" placeholder="Paste a decklist (Moxfield → Export → Copy plain text)&#10;&#10;Commander&#10;1 Atraxa, Praetors' Voice&#10;&#10;Deck&#10;1 Sol Ring&#10;1 Command Tower&#10;…"></textarea>
+            <input name="agentCommander" placeholder="Commander (only if the list doesn't mark it)">
+            <div class="deck-check" data-for="agentDeck"></div>
+          </fieldset>
+          <fieldset>
+            <legend>You play <small>(optional, helps coaching)</small></legend>
+            <select class="saved" data-target="humanDeck"><option value="">Saved decks…</option></select>
+            <textarea name="humanDeck" rows="9" placeholder="Paste your decklist so the coach knows your deck"></textarea>
+            <input name="humanCommander" placeholder="Your commander">
+            <div class="deck-check" data-for="humanDeck"></div>
+          </fieldset>
+        </div>
+
+        <div class="options">
+          <label class="field">
+            <span>Who goes first</span>
+            <select name="firstPlayer">
+              <option value="human">I do</option>
+              <option value="agent">The agent</option>
+              <option value="random">Random</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Coaching</span>
+            <select name="coaching">
+              <option value="light" selected>Light — flag big mistakes</option>
+              <option value="heavy">Heavy — review every turn</option>
+              <option value="on_request">Only when I ask</option>
+              <option value="off">Off — just play</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Personality</span>
+            <select name="persona">
+              <option value="friendly">Friendly LGS regular</option>
+              <option value="weird_uncle">Your weird uncle (since 1993)</option>
+              <option value="focused">Focused grinder</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="check"><input type="checkbox" name="saveDecks" checked> Save these decks for next time</label>
+
+        <div class="setup-footer">
+          <div id="statusLine" class="status-line"></div>
+          <button type="submit" class="primary" id="startBtn">Shuffle up</button>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <!-- Table -->
+  <main id="table" class="table hidden">
+    <section class="chat-col">
+      <div id="transcript" class="transcript" aria-live="polite"></div>
+      <div class="composer">
+        <div class="quick">
+          <button data-say="I'm done — passing the turn to you.">Pass turn →</button>
+          <button data-say="No responses.">No responses</button>
+          <button data-say="Coach me: what should I be thinking about right now?">Coach me</button>
+          <button data-say="Why did you make that last play?">Why that play?</button>
+        </div>
+        <form id="sayForm" class="say">
+          <button type="button" id="micBtn" class="mic hidden" title="Talk instead of typing" aria-label="Voice input">●</button>
+          <textarea id="sayInput" rows="2" placeholder="Call out your plays: “Island, cast Arcane Signet” · “I block Atraxa with Baleful Strix” · “go”"></textarea>
+          <button type="submit" class="primary" id="sendBtn">Send</button>
+        </form>
+      </div>
+    </section>
+
+    <aside class="board-col">
+      <div class="side agent-side">
+        <div class="side-head">
+          <div>
+            <div class="who">Agent</div>
+            <div id="agentDeckName" class="deck-name"></div>
+          </div>
+          <div id="agentLife" class="life">40</div>
+        </div>
+        <div id="agentCounts" class="counts"></div>
+        <div id="agentZones"></div>
+        <label class="peek"><input type="checkbox" id="peek"> Peek at its hand (debug)</label>
+        <div id="agentHand"></div>
+      </div>
+      <div class="side human-side">
+        <div class="side-head">
+          <div>
+            <div class="who" id="humanName">You</div>
+            <div id="humanDeckName" class="deck-name"></div>
+          </div>
+          <div id="humanLife" class="life">40</div>
+        </div>
+        <div id="humanCounts" class="counts"></div>
+        <div id="humanZones"></div>
+      </div>
+      <details class="log">
+        <summary>Game log</summary>
+        <ol id="log"></ol>
+      </details>
+    </aside>
+  </main>
+
+  <!-- Memory drawer -->
+  <dialog id="memory" class="memory">
+    <form method="dialog" class="memory-inner">
+      <h2>What the coach remembers</h2>
+      <div id="memoryBody"></div>
+      <button class="ghost">Close</button>
+    </form>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
