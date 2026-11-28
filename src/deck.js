@@ -23,6 +23,12 @@ function sectionKind(word) {
   return 'ignore'; // companion, maybeboard, considering, tokens
 }
 
+// "1 Sol Ring" / "1x Sol Ring" → "Sol Ring". Used for the commander box,
+// where people often paste a whole line from their export.
+export function stripCount(raw) {
+  return String(raw).replace(/^\s*\d+\s*x?\s+/i, '');
+}
+
 export function cleanName(raw) {
   return raw
     .replace(/\*[A-Z]+\*/gi, ' ') // *F*, *E*, *CMDR*
@@ -48,7 +54,7 @@ export function parseDecklist(text = '', commanderOverride = '') {
 
     const cmdrLine = line.match(/^commander\s*:\s*(.+)$/i);
     if (cmdrLine) {
-      commanders.push(cleanName(cmdrLine[1]));
+      commanders.push(cleanName(stripCount(cmdrLine[1])));
       continue;
     }
     const header = line.match(SECTION_RE);
@@ -76,7 +82,7 @@ export function parseDecklist(text = '', commanderOverride = '') {
 
   if (commanderOverride && commanderOverride.trim()) {
     commanders.length = 0;
-    for (const c of commanderOverride.split(/\s*(?:\/\/\/|\+|;)\s*/)) if (c.trim()) commanders.push(cleanName(c));
+    for (const c of commanderOverride.split(/\s*(?:\/\/\/|\+|;|\n)\s*/)) if (c.trim()) commanders.push(cleanName(stripCount(c)));
   }
 
   // MTGO convention: commander(s) listed alone in the sideboard.
@@ -84,11 +90,19 @@ export function parseDecklist(text = '', commanderOverride = '') {
     for (const s of sideboard) commanders.push(s.name);
   }
 
-  // A commander that also appears in the main list shouldn't be in the library.
-  for (const c of commanders) {
-    const n = cards.get(c);
-    if (n) n <= 1 ? cards.delete(c) : cards.set(c, n - 1);
-  }
+  // Match each commander to the decklist's spelling (case-insensitive, or a
+  // unique prefix like "Ulalek"), and take it out of the library: Moxfield's
+  // plain-text export lists the commander as an ordinary card.
+  const deckNames = [...cards.keys()];
+  commanders.forEach((c, i) => {
+    const lc = c.toLowerCase();
+    const exact = deckNames.find((n) => n.toLowerCase() === lc);
+    const prefix = deckNames.filter((n) => n.toLowerCase().startsWith(lc));
+    const name = exact || (prefix.length === 1 ? prefix[0] : null);
+    if (name) commanders[i] = name;
+    const n = name ? cards.get(name) : 0;
+    if (n) n <= 1 ? cards.delete(name) : cards.set(name, n - 1);
+  });
 
   const list = [...cards.entries()].map(([name, count]) => ({ name, count }));
   const total = list.reduce((a, c) => a + c.count, 0) + commanders.length;

@@ -19,8 +19,13 @@ function lastUserText(messages) {
 export function createMockLLM(getGame) {
   return {
     mode: 'mock',
-    async create({ messages }) {
+    async create({ messages, system }) {
       const { text, index } = lastUserText(messages);
+      if (JSON.stringify(system || '').includes('coach standing behind')) {
+        const hand = text.match(/Hand \(private, shown only to you\):\n([\s\S]*?)\n  [A-Z]/)?.[1] || '';
+        const first = hand.trim().split('\n')[0]?.trim().split(' — ')[0] || 'nothing';
+        return { content: [{ type: 'text', text: `- Line A: cast ${first}.\n- Line B: hold it.\nRecommend A: tempo.` }], stop_reason: 'end_turn' };
+      }
       const step = messages.slice(index + 1).filter((m) => m.role === 'assistant').length;
       const said = text.split('<game_state>')[0];
       const game = getGame?.();

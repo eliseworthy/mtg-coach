@@ -33,6 +33,10 @@ async function api(path, body) {
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const fmt = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
 
+// What to call your opponent, from the personality you picked.
+const OPPONENT_NAMES = { riker: 'Commander Riker', riker_imzadi: 'Commander Riker', weird_uncle: 'Your uncle' };
+const opponentName = (v = view) => OPPONENT_NAMES[v?.persona] || 'Your opponent';
+
 // ---------- setup ----------
 async function showSetup() {
   $('#table').classList.add('hidden');
@@ -74,6 +78,17 @@ async function checkDeck(ta) {
 }
 
 for (const name of ['agentDeck', 'humanDeck']) $(`#setupForm [name=${name}]`).addEventListener('blur', (e) => checkDeck(e.target));
+
+// Playing as Deanna Troi: put her name at your seat (you can still change it).
+$('#setupForm [name=persona]').addEventListener('change', (e) => {
+  const nameField = $('#setupForm [name=playerName]');
+  if (e.target.value === 'riker_imzadi') {
+    nameField.dataset.before = nameField.value;
+    nameField.value = 'Deanna';
+  } else if (nameField.value === 'Deanna' && nameField.dataset.before !== undefined) {
+    nameField.value = nameField.dataset.before;
+  }
+});
 for (const name of ['agentCommander', 'humanCommander']) {
   $(`#setupForm [name=${name}]`).addEventListener('blur', () => checkDeck($(`#setupForm [name=${name.replace('Commander', 'Deck')}]`)));
 }
@@ -93,8 +108,11 @@ $('#setupForm').addEventListener('submit', async (e) => {
         if (parsed.commanders.length) await api('/api/decks', { name: parsed.commanders.join(' ').slice(0, 50), text: body[deck] });
       }
     }
+    startingNewGame = true;
+    stopSpeaking();
     const data = await api('/api/game', body);
     render(data.view);
+    poll();
   } catch (err) {
     $('#statusLine').innerHTML = `<span class="bad">${esc(err.message)}</span>`;
     if (err.view) render(err.view);
@@ -109,12 +127,12 @@ function chip(c, { cmd = false } = {}) {
   const cls = ['chip', c.tapped && 'tapped', c.sick && 'sick', c.token && 'token', cmd && 'cmd'].filter(Boolean).join(' ');
   const title = [c.id, c.text, c.sick ? 'Summoning sick' : ''].filter(Boolean).join('\n');
   const tax = cmd && c.tax ? ` <small>(+${c.tax})</small>` : '';
-  return `<span class="${cls}" title="${esc(title)}">${esc(c.name)}${tax}${c.note ? `<span class="note">${esc(c.note)}</span>` : ''}</span>`;
+  return `<span class="${cls}" data-id="${esc(c.id)}" title="${esc(title)}">${esc(c.name)}${tax}${c.note ? `<span class="note">${esc(c.note)}</span>` : ''}</span>`;
 }
 
 function zone(label, cards, opts) {
   if (!cards?.length) return '';
-  return `<div class="zone"><h4>${label} · ${cards.length}</h4><div class="chips">${cards.map((c) => chip(c, opts)).join('')}</div></div>`;
+  return `<div class="zone"><h4>${label} <span class="n">${cards.length}</span></h4><div class="chips">${cards.map((c) => chip(c, opts)).join('')}</div></div>`;
 }
 
 function zones(side) {
@@ -136,8 +154,12 @@ function render(v) {
   $('#setup').classList.add('hidden');
   $('#table').classList.remove('hidden');
 
-  const whose = v.over ? `<strong>Game over</strong> — ${v.winner === 'player' ? `${esc(v.playerName)} wins` : v.winner === 'agent' ? 'the agent wins' : 'draw'}` : v.active === 'agent' ? "<strong>Agent's turn</strong>" : v.active === 'human' ? '<strong>Your turn</strong>' : 'Mulligans';
-  $('#turnInfo').innerHTML = `Turn ${v.turn || '–'} · ${whose}`;
+  const opp = opponentName(v);
+  const whose = v.over
+    ? v.winner === 'player' ? `${esc(v.playerName)} wins` : v.winner === 'agent' ? `${esc(opp)} wins` : 'A draw'
+    : v.active === 'agent' ? `${esc(opp)}’s turn` : v.active === 'human' ? 'Your turn' : 'Mulligans';
+  $('#turnInfo').innerHTML = `<span class="turn-num">${v.turn || '–'}</span><span class="turn-who${v.active === 'human' && !v.over ? ' yours' : ''}">${whose}</span>`;
+  $('#agentName').textContent = opp;
 
   const a = v.agent;
   const h = v.human;
@@ -153,34 +175,102 @@ function render(v) {
   $('#humanDeckName').textContent = h.deckName || '';
   $('#humanLife').textContent = h.life;
   $('#humanLife').classList.toggle('low', h.life <= 10);
-  $('#humanCounts').innerHTML = [`Hand ${h.handCount ?? '?'}`, cmdDmg(h.commanderDamageTaken) && `Cmdr dmg ${cmdDmg(h.commanderDamageTaken)}`, h.knownHand?.length && `Told coach: ${esc(h.knownHand.join(', '))}`].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
+  $('#humanCounts').innerHTML = [`Hand ${h.handCount ?? '?'}`, cmdDmg(h.commanderDamageTaken) && `Cmdr dmg ${cmdDmg(h.commanderDamageTaken)}`].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
   $('#humanZones').innerHTML = zones(h);
+  renderHand(v);
 
   $('#log').innerHTML = v.log.map((l) => `<li>T${l.turn} ${esc(l.who)}: ${esc(l.text)}</li>`).join('');
+  renderViewer();
   renderTranscript();
+  speakNew(v);
 }
 
-function renderTranscript() {
-  const t = $('#transcript');
-  const label = { user: view.playerName, opponent: 'Agent', coach: 'Coach', system: '' };
-  t.innerHTML = view.transcript
-    .map((m) => `<div class="msg ${m.role}">${label[m.role] ? `<div class="label">${esc(label[m.role])}</div>` : ''}${fmt(m.text)}</div>`)
-    .join('') + (waiting ? '<div class="msg opponent thinking">Thinking<span class="dots"></span></div>' : '');
-  t.scrollTop = t.scrollHeight;
+// ---------- your hand (private coach) ----------
+let deckListFor = null;
+let seenHumanIds = null;
+let seenHumanGame = null;
+
+const handNames = () => (view?.human.privateHand || []).map((c) => c.name);
+
+function renderHand(v) {
+  const hand = v.human.privateHand || [];
+  $('#handChips').innerHTML = hand.length
+    ? hand.map((c) => `<span class="chip" data-id="${esc(c.id)}" title="${esc(c.text || '')}">${esc(c.name)}<button type="button" class="x" data-remove="${esc(c.id)}" aria-label="Remove ${esc(c.name)}">×</button></span>`).join('')
+    : '<span class="empty">Add the cards you\'re holding to get advice on your options.</span>';
+  if (deckListFor !== v.id) {
+    deckListFor = v.id;
+    $('#deckNames').innerHTML = [...new Set(v.humanDeckNames || [])].map((n) => `<option value="${esc(n)}">`).join('');
+  }
+  prunePlayed(v);
 }
 
-async function say(text) {
-  text = text.trim();
-  if (!text || waiting) return;
+// When a card you were holding shows up on your side of the table, take it
+// out of your hand automatically.
+function prunePlayed(v) {
+  const mine = [...v.human.battlefield, ...v.human.graveyard, ...v.human.exile].filter((c) => !c.token);
+  if (seenHumanGame !== v.id || !seenHumanIds) {
+    seenHumanGame = v.id;
+    seenHumanIds = new Set(mine.map((c) => c.id));
+    return;
+  }
+  const fresh = mine.filter((c) => !seenHumanIds.has(c.id));
+  fresh.forEach((c) => seenHumanIds.add(c.id));
+  const hand = handNames();
+  let changed = false;
+  for (const c of fresh) {
+    const i = hand.findIndex((n) => n.toLowerCase() === c.name.toLowerCase());
+    if (i >= 0) {
+      hand.splice(i, 1);
+      changed = true;
+    }
+  }
+  if (changed) saveHand(hand);
+}
+
+async function saveHand(hand) {
+  try {
+    const data = await api('/api/hand', { hand });
+    render(data.view);
+  } catch (e) {
+    view.transcript.push({ role: 'system', text: `Couldn't save your hand: ${e.message}` });
+    renderTranscript();
+  }
+}
+
+$('#handForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const input = $('#handInput');
+  const names = input.value.split(/\s*[,;]\s*/).filter(Boolean);
+  input.value = '';
+  if (names.length) saveHand([...handNames(), ...names]);
+});
+// Picking a suggestion from the list adds it straight away.
+$('#handInput').addEventListener('input', (e) => {
+  const val = e.target.value;
+  if (view?.humanDeckNames?.includes(val) && e.inputType !== 'insertText' && e.inputType !== 'deleteContentBackward') {
+    e.target.value = '';
+    saveHand([...handNames(), val]);
+  }
+});
+$('#handChips').addEventListener('click', (e) => {
+  const rm = e.target.closest('[data-remove]');
+  if (!rm) return;
+  e.stopPropagation();
+  const idx = Number(rm.dataset.remove.slice(1));
+  const hand = handNames();
+  hand.splice(idx, 1);
+  saveHand(hand);
+});
+
+async function askTheCoach(question) {
+  if (waiting || view?.busy) return;
+  dictation.stop();
   waiting = true;
-  $('#sendBtn').disabled = true;
-  view.transcript.push({ role: 'user', text });
   renderTranscript();
   try {
-    const data = await api('/api/message', { text });
+    const data = await api('/api/coach', { question, voice: voiceOn || handsFree });
     waiting = false;
     render(data.view);
-    if ($('#peek').checked) refresh();
   } catch (e) {
     waiting = false;
     if (e.view) render(e.view);
@@ -188,20 +278,196 @@ async function say(text) {
       view.transcript.push({ role: 'system', text: `Error: ${e.message}` });
       renderTranscript();
     }
-  } finally {
-    $('#sendBtn').disabled = false;
   }
+  poll();
+}
+
+$('#coachForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const q = $('#coachQ').value;
+  $('#coachQ').value = '';
+  askTheCoach(q);
+});
+$('#coachMeBtn').addEventListener('click', () => {
+  if (handNames().length) askTheCoach('');
+  else say('Coach me: what should I be thinking about right now?');
+});
+
+// ---------- card viewer ----------
+// Shows the agent's latest play; click any card on the board to look at it.
+let pinnedId = null;
+let lastSeq = null;
+
+function boardCards(v) {
+  const out = [];
+  for (const [owner, side] of [['agent', v.agent], ['human', v.human]]) {
+    for (const zone of ['battlefield', 'command', 'graveyard', 'exile', 'hand']) {
+      for (const c of side[zone] || []) out.push({ ...c, owner, zone });
+    }
+  }
+  for (const c of v.human.privateHand || []) out.push({ ...c, owner: 'human', zone: 'hand' });
+  return out;
+}
+
+function renderViewer() {
+  const v = view;
+  const spot = v.spotlight;
+  let fresh = false;
+  if (spot && spot.seq !== lastSeq) {
+    fresh = lastSeq !== null || !pinnedId;
+    lastSeq = spot.seq;
+    pinnedId = null; // a new play always takes over the viewer
+  }
+
+  let card = null;
+  let caption = '';
+  if (pinnedId) {
+    card = boardCards(v).find((c) => c.id === pinnedId);
+    if (card) caption = `${card.owner === 'agent' ? `${esc(opponentName())}’s` : 'Your'} <strong>${esc(card.name)}</strong> (${esc(card.zone)})`;
+    else pinnedId = null;
+  }
+  if (!card && spot) {
+    card = spot;
+    caption = `${esc(opponentName())} ${esc(spot.verb)} <strong>${esc(spot.name)}</strong> on turn ${spot.turn}`;
+  }
+
+  $('#viewer').classList.remove('hidden');
+  for (const el of $$('.chip.viewing')) el.classList.remove('viewing');
+  if (!card) {
+    $('#viewerCaption').innerHTML = '';
+    $('#viewerImg').classList.add('hidden');
+    $('#viewerText').classList.remove('hidden');
+    $('#viewerText').classList.add('is-empty');
+    $('#viewerText').innerHTML = `<div class="vt-empty">${esc(opponentName())}’s spells appear here.<br>Click any card on the table to study it.</div>`;
+    $('#viewerBack').classList.add('hidden');
+    return;
+  }
+  $$(`.chip[data-id="${card.id}"]`).forEach((el) => el.classList.add('viewing'));
+
+  $('#viewerText').classList.remove('is-empty');
+  $('#viewerCaption').innerHTML = caption;
+  const img = $('#viewerImg');
+  const text = $('#viewerText');
+  if (card.image) {
+    if (img.getAttribute('src') !== card.image) img.src = card.image;
+    img.alt = card.name;
+    img.classList.remove('hidden');
+    text.classList.add('hidden');
+    if (fresh) {
+      img.classList.remove('new');
+      void img.offsetWidth; // restart the animation
+      img.classList.add('new');
+      const fig = $('#viewer');
+      fig.classList.remove('flare');
+      void fig.offsetWidth;
+      fig.classList.add('flare');
+    }
+  } else {
+    img.classList.add('hidden');
+    text.classList.remove('hidden');
+    text.innerHTML = `<div class="vt-name">${esc(card.name)}</div><div>${fmt(card.text || card.tokenText || 'No card text available.')}</div>`;
+  }
+  $('#viewerBack').classList.toggle('hidden', !(pinnedId && spot));
+}
+
+$('.board-col').addEventListener('click', (e) => {
+  const chipEl = e.target.closest('.chip[data-id]');
+  if (!chipEl || !view) return;
+  pinnedId = chipEl.dataset.id;
+  renderViewer();
+  if (window.matchMedia('(max-width: 860px)').matches) $('#viewer').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+});
+$('#viewerBack').addEventListener('click', () => {
+  pinnedId = null;
+  renderViewer();
+});
+
+function renderTranscript() {
+  const t = $('#transcript');
+  const label = { user: view.playerName, opponent: opponentName(), coach: 'The coach', system: '' };
+  const busy = waiting || view.busy;
+  const latest = view.progress?.length ? `<span class="progress">${esc(view.progress[view.progress.length - 1])}</span>` : '';
+  const atBottom = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
+  t.innerHTML = view.transcript
+    .map((m) => {
+      const who = m.private ? (m.role === 'user' ? `${view.playerName}, privately to the coach` : 'The coach, privately') : label[m.role];
+      return `<div class="msg ${m.role}${m.private ? ' private' : ''}">${who ? `<div class="label">${esc(who)}</div>` : ''}<div class="text">${fmt(m.text)}</div></div>`;
+    })
+    .join('') + (busy ? `<div class="msg thinking"><span class="candle" aria-hidden="true"></span>Thinking<span class="dots"></span>${latest}</div>` : '');
+  if (atBottom || busy) t.scrollTop = t.scrollHeight;
+  $('#sendBtn').disabled = busy;
+  $('#coachBtn').disabled = busy;
+  for (const b of $$('.quick button:not(#voiceToggle)')) b.disabled = busy;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let polling = false;
+
+// While the agent works in the background, check in about once a second so
+// its plays show up as they happen.
+async function poll() {
+  if (polling) return;
+  polling = true;
+  let failures = 0;
+  try {
+    while (view?.busy) {
+      await sleep(1000);
+      try {
+        render(await api(`/api/game${$('#peek').checked ? '?reveal=1' : ''}`));
+        failures = 0;
+      } catch (e) {
+        if (++failures >= 8) {
+          view.busy = false;
+          view.transcript.push({ role: 'system', text: `Lost touch with the server (${e.message}). Refresh the page to reconnect.` });
+          renderTranscript();
+        }
+      }
+    }
+  } finally {
+    polling = false;
+  }
+}
+
+async function say(text) {
+  text = String(text || '').trim();
+  if (!text || waiting || view?.busy) return;
+  dictation.stop();
+  waiting = true;
+  view.transcript.push({ role: 'user', text });
+  renderTranscript();
+  try {
+    const data = await api('/api/message', { text, voice: voiceOn || handsFree });
+    waiting = false;
+    render(data.view);
+  } catch (e) {
+    waiting = false;
+    if (e.view) render(e.view);
+    else {
+      view.transcript.push({ role: 'system', text: `Error: ${e.message}` });
+      renderTranscript();
+    }
+  }
+  poll();
 }
 
 async function refresh() {
   const v = await api(`/api/game${$('#peek').checked ? '?reveal=1' : ''}`);
   render(v);
+  poll();
 }
 
 $('#sayForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const input = $('#sayInput');
-  const text = input.value;
+  const text = input.value.trim();
+  if (!text) return;
+  if (waiting || view?.busy) {
+    // Keep what you typed; send it when the agent is done.
+    input.classList.add('wait');
+    setTimeout(() => input.classList.remove('wait'), 1500);
+    return;
+  }
+  dictation.stop(); // a late speech result must not refill the box
   input.value = '';
   say(text);
 });
@@ -211,7 +477,7 @@ $('#sayInput').addEventListener('keydown', (e) => {
     $('#sayForm').requestSubmit();
   }
 });
-for (const b of $$('.quick button')) b.addEventListener('click', () => say(b.dataset.say));
+for (const b of $$('.quick button[data-say]')) b.addEventListener('click', () => say(b.dataset.say));
 $('#peek').addEventListener('change', refresh);
 $('#newGameBtn').addEventListener('click', () => {
   if (view && !view.over && !confirm('Leave this game and start a new one?')) return;
@@ -224,33 +490,418 @@ $('#memoryBtn').addEventListener('click', async () => {
   const games = p.games.slice(-8).reverse().map((g) => `<li>${esc(g.date)} — ${esc(g.agentDeck)} vs ${esc(g.playerDeck || '?')}: <strong>${esc(g.winner)}</strong>. ${esc(g.summary || '')}</li>`).join('');
   const lessons = p.lessons.slice().reverse().map((l) => `<li><span class="cat">${esc(l.category)}</span>${esc(l.text)} <small>(${esc(l.date)})</small></li>`).join('');
   $('#memoryBody').innerHTML = `
-    <p>Record — you ${p.record.player || 0}, agent ${p.record.agent || 0}${p.record.draw ? `, draws ${p.record.draw}` : ''}.</p>
+    <p>You've won ${p.record.player || 0}, your opponent has won ${p.record.agent || 0}${p.record.draw ? `, and ${p.record.draw} ended in a draw` : ''}.</p>
     <h3>Notes on your play</h3>${lessons ? `<ul>${lessons}</ul>` : '<p class="empty">Nothing yet. Play a game!</p>'}
     <h3>Recent games</h3>${games ? `<ul>${games}</ul>` : '<p class="empty">No finished games yet.</p>'}`;
   $('#memory').showModal();
 });
 
 // ---------- voice ----------
-const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-if (Speech) {
-  const mic = $('#micBtn');
-  mic.classList.remove('hidden');
-  const rec = new Speech();
-  rec.lang = 'en-US';
-  rec.interimResults = true;
-  let base = '';
-  rec.onresult = (e) => {
-    const text = [...e.results].map((r) => r[0].transcript).join('');
-    $('#sayInput').value = `${base}${text}`;
-  };
-  rec.onend = () => mic.classList.remove('on');
-  mic.addEventListener('click', () => {
-    if (mic.classList.contains('on')) return rec.stop();
-    base = $('#sayInput').value ? `${$('#sayInput').value} ` : '';
-    mic.classList.add('on');
-    rec.start();
+// Speaking: the server turns the agent's lines into audio (ElevenLabs or
+// Deepgram); without either, the browser's built-in voice reads them.
+// The coach can have a different voice from your opponent.
+//
+// Listening, three ways:
+//   • click the mic: talk, and it sends when you pause
+//   • hold Space (when you're not typing): talk, let go to send
+//   • hands-free: after the agent finishes talking, it listens again by itself
+// Transcription is Deepgram (primed with card names) when it's set up,
+// otherwise the browser's own speech recognition.
+let voiceInfo = null;
+let voiceOn = store.get('voiceOn') === '1'; // off until you turn it on
+let handsFree = store.get('handsFree') === '1';
+let spokenUpTo = null;
+let spokenGame = null;
+let startingNewGame = false;
+const queue = [];
+let playing = false;
+let currentAudio = null;
+
+async function loadVoice() {
+  if (voiceInfo) return voiceInfo;
+  try {
+    voiceInfo = await api('/api/voice');
+  } catch {
+    voiceInfo = { speak: null, listen: null, voices: [] };
+  }
+  setupListening();
+  renderVoiceControls();
+  return voiceInfo;
+}
+
+function cleanForBrowser(text) {
+  return text.replace(/<\/?coach>/g, ' ').replace(/\b[ctp]\d+\b/g, '').replace(/\{T\}/g, 'tap').replace(/[{}*_#]/g, ' ');
+}
+
+function browserSay(text, role) {
+  return new Promise((resolve) => {
+    if (!window.speechSynthesis) return resolve();
+    const u = new SpeechSynthesisUtterance(cleanForBrowser(text));
+    const voices = speechSynthesis.getVoices().filter((v) => v.lang.startsWith('en'));
+    const male = voices.find((v) => /daniel|alex|aaron|fred|male|google us english/i.test(v.name));
+    const female = voices.find((v) => /samantha|karen|victoria|female|google uk english female/i.test(v.name));
+    u.voice = (role === 'coach' ? female || voices[1] : male) || voices[0] || null;
+    u.onend = resolve;
+    u.onerror = resolve;
+    speechSynthesis.speak(u);
   });
 }
 
+// The server casts the voices: one for your opponent, one for the coach.
+async function fetchAudio(text, role) {
+  const res = await fetch('/api/speak', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-passcode': passcode },
+    body: JSON.stringify({ text, role }),
+  });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+  return URL.createObjectURL(await res.blob());
+}
+
+// Start fetching audio right away so lines play back to back.
+function enqueue(text, role = 'opponent') {
+  queue.push({ text, role, audio: voiceInfo?.speak ? fetchAudio(text, role).catch((e) => ({ error: e })) : null });
+  playNext();
+}
+
+async function playNext() {
+  if (playing) return;
+  if (!queue.length) return maybeListen(); // done talking: your turn to speak
+  playing = true;
+  setStatus('speaking');
+  const item = queue.shift();
+  try {
+    const url = item.audio ? await item.audio : null;
+    if (url && typeof url === 'string') {
+      currentAudio = new Audio(url);
+      await new Promise((resolve) => {
+        currentAudio.onended = resolve;
+        currentAudio.onerror = resolve;
+        currentAudio.onpause = resolve;
+        currentAudio.play().catch(resolve);
+      });
+      URL.revokeObjectURL(url);
+    } else {
+      if (url?.error) console.warn('Voice service failed, using the browser voice:', url.error.message);
+      await browserSay(item.text, item.role);
+    }
+  } finally {
+    playing = false;
+    currentAudio = null;
+    setStatus('');
+    playNext();
+  }
+}
+
+function stopSpeaking() {
+  queue.length = 0;
+  currentAudio?.pause();
+  window.speechSynthesis?.cancel();
+}
+
+// Called on every render: read out agent lines that are new since last time.
+function speakNew(v) {
+  if (spokenGame !== v.id) {
+    // First load of this game: don't read the history out loud.
+    spokenUpTo = spokenGame === null && !startingNewGame ? v.transcript.length : 0;
+    spokenGame = v.id;
+    startingNewGame = false;
+  }
+  const fresh = v.transcript.slice(spokenUpTo);
+  spokenUpTo = v.transcript.length;
+  const agentLines = fresh.filter((m) => m.role === 'opponent' || m.role === 'coach');
+  if (agentLines.length) quietUntilNextLine = false; // the agent said something: listen again after
+  if (voiceOn) for (const m of agentLines) enqueue(m.text, m.role);
+  if (!playing && !queue.length) maybeListen();
+}
+
+// ---------- listening ----------
+let listener = { active: false, start() {}, finish() {}, cancel() {} };
+let quietUntilNextLine = false; // after a silent hands-free attempt, wait for the agent
+
+function setStatus(state) {
+  const el = $('#voiceStatus');
+  const text = {
+    listening: handsFree ? 'Listening… pause when you’re done' : 'Listening… pause or click the mic to send',
+    ptt: 'Listening… let go of Space to send',
+    transcribing: 'Got it, transcribing…',
+    speaking: handsFree ? 'Speaking… (click the mic or hold Space to cut in)' : '',
+  }[state] || '';
+  el.textContent = text;
+  el.classList.toggle('hidden', !text);
+  const mic = $('#micBtn');
+  mic.classList.toggle('on', state === 'listening' || state === 'ptt');
+  mic.classList.toggle('busy', state === 'transcribing');
+}
+
+// In hands-free mode, start listening when it's your turn to talk.
+function maybeListen() {
+  if (!handsFree || listener.active || quietUntilNextLine) return;
+  if (!view || view.over || waiting || view.busy || playing || queue.length) return;
+  if ($('#table').classList.contains('hidden') || document.hidden) return;
+  listener.start('auto');
+}
+
+// What to do with what you said.
+function heard(text, mode) {
+  text = (text || '').trim();
+  if (!text) {
+    if (mode === 'auto') quietUntilNextLine = true; // don't nag; wait for the next agent line
+    return;
+  }
+  const input = $('#sayInput');
+  if (mode === 'manual-fill') {
+    input.value = text;
+    input.focus();
+    return;
+  }
+  say(text);
+}
+
+// Watch the mic level and call back when you stop talking (or never start).
+function watchSilence(stream, { silenceMs = 1100, giveUpMs = 8000, onDone }) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return () => {};
+  const ctx = new AC();
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 1024;
+  ctx.createMediaStreamSource(stream).connect(analyser);
+  const buf = new Float32Array(analyser.fftSize);
+  const t0 = performance.now();
+  let noise = 0.004;
+  let spoke = false;
+  let quietSince = t0;
+  const timer = setInterval(() => {
+    analyser.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (const x of buf) sum += x * x;
+    const rms = Math.sqrt(sum / buf.length);
+    const now = performance.now();
+    if (now - t0 < 300) {
+      noise = Math.max(noise, rms); // room noise for the first moment
+      return;
+    }
+    if (rms > Math.max(0.012, noise * 2.5)) {
+      spoke = true;
+      quietSince = now;
+    } else if (spoke && now - quietSince > silenceMs) done(true);
+    else if (!spoke && now - t0 > giveUpMs) done(false);
+    if (now - t0 > 30000) done(spoke);
+  }, 50);
+  let finished = false;
+  function done(spokeAtAll) {
+    if (finished) return;
+    finished = true;
+    clearInterval(timer);
+    ctx.close().catch(() => {});
+    onDone(spokeAtAll);
+  }
+  return () => done(spoke);
+}
+
+function setupListening() {
+  if (listener.ready) return;
+  const mic = $('#micBtn');
+  const canRecord = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  if (voiceInfo?.listen && canRecord) {
+    // Deepgram: record, detect the pause, send the audio, get text back.
+    let recorder = null;
+    let stopWatch = () => {};
+    let mode = null;
+    let discard = false;
+    listener = {
+      ready: true,
+      active: false,
+      async start(m) {
+        if (this.active) return;
+        stopSpeaking();
+        this.active = true;
+        mode = m;
+        discard = false;
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        } catch (e) {
+          this.active = false;
+          handsFree = false;
+          renderVoiceControls();
+          view?.transcript.push({ role: 'system', text: `Microphone blocked: ${e.message}` });
+          return renderTranscript();
+        }
+        const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t));
+        recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+        const chunks = [];
+        recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+        recorder.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          stopWatch();
+          this.active = false;
+          if (discard) return setStatus('');
+          setStatus('transcribing');
+          const blob = new Blob(chunks, { type: (recorder.mimeType || 'audio/webm').split(';')[0] });
+          try {
+            const res = await fetch('/api/listen', { method: 'POST', headers: { 'content-type': blob.type, 'x-passcode': passcode }, body: blob });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || res.statusText);
+            setStatus('');
+            heard(data.text, mode);
+          } catch (e) {
+            setStatus('');
+            view.transcript.push({ role: 'system', text: `Voice input failed: ${e.message}` });
+            renderTranscript();
+          }
+        };
+        recorder.start();
+        setStatus(mode === 'ptt' ? 'ptt' : 'listening');
+        if (mode !== 'ptt') {
+          stopWatch = watchSilence(stream, {
+            silenceMs: mode === 'auto' ? 1100 : 1600,
+            giveUpMs: mode === 'auto' ? 9000 : 15000,
+            onDone: (spoke) => {
+              if (recorder?.state !== 'recording') return;
+              if (!spoke) discard = true;
+              recorder.stop();
+              if (!spoke) heard('', mode);
+            },
+          });
+        }
+      },
+      finish() {
+        if (recorder?.state === 'recording') recorder.stop();
+      },
+      cancel() {
+        if (recorder?.state === 'recording') {
+          discard = true;
+          recorder.stop();
+        }
+      },
+    };
+  } else if (Speech) {
+    // Browser speech recognition: it ends by itself when you pause.
+    const rec = new Speech();
+    rec.lang = 'en-US';
+    rec.interimResults = true;
+    let mode = null;
+    let text = '';
+    let live = false;
+    rec.onresult = (e) => {
+      if (!live) return;
+      text = [...e.results].map((r) => r[0].transcript).join('');
+      if (mode === 'manual-fill') $('#sayInput').value = text;
+    };
+    rec.onend = () => {
+      const wasLive = live;
+      live = false;
+      listener.active = false;
+      setStatus('');
+      if (wasLive) heard(text, mode);
+    };
+    rec.onerror = () => {};
+    listener = {
+      ready: true,
+      active: false,
+      start(m) {
+        if (this.active) return;
+        stopSpeaking();
+        // Without Deepgram, a mic click fills the box so you can fix card names.
+        mode = m === 'manual' && !handsFree ? 'manual-fill' : m;
+        text = '';
+        live = true;
+        this.active = true;
+        setStatus(m === 'ptt' ? 'ptt' : 'listening');
+        try {
+          rec.start();
+        } catch {
+          live = false;
+          this.active = false;
+          setStatus('');
+        }
+      },
+      finish() {
+        if (live) rec.stop(); // keep what was said
+      },
+      cancel() {
+        if (!live) return;
+        live = false;
+        this.active = false;
+        rec.abort(); // throw away anything still on its way
+        setStatus('');
+      },
+    };
+  } else {
+    return; // no way to listen in this browser
+  }
+
+  mic.classList.remove('hidden');
+  mic.addEventListener('click', () => {
+    if (listener.active) return listener.finish();
+    quietUntilNextLine = false;
+    listener.start('manual');
+  });
+
+  // Hold Space to talk (when you're not typing in a box).
+  const typing = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+  let spaceDown = false;
+  document.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space' || e.repeat || typing() || $('#table').classList.contains('hidden')) return;
+    e.preventDefault();
+    spaceDown = true;
+    if (listener.active) listener.cancel();
+    listener.start('ptt');
+  });
+  document.addEventListener('keyup', (e) => {
+    if (e.code !== 'Space' || !spaceDown) return;
+    e.preventDefault();
+    spaceDown = false;
+    listener.finish();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && listener.active) listener.cancel();
+  });
+}
+
+// Anything that sends a message ends listening first, so a late result can't
+// refill the box or double-send.
+const dictation = { stop: () => listener.cancel() };
+
+function renderVoiceControls() {
+  const b = $('#voiceToggle');
+  b.textContent = 'Voice';
+  b.classList.toggle('off', !voiceOn);
+  b.setAttribute('aria-pressed', String(voiceOn));
+  const h = $('#handsFreeToggle');
+  h.classList.toggle('hidden', !listener.ready);
+  h.textContent = 'Hands-free';
+  h.classList.toggle('off', !handsFree);
+  h.setAttribute('aria-pressed', String(handsFree));
+}
+$('#voiceToggle').addEventListener('click', () => {
+  voiceOn = !voiceOn;
+  store.set('voiceOn', voiceOn ? '1' : '0');
+  if (!voiceOn) stopSpeaking();
+  renderVoiceControls();
+});
+$('#handsFreeToggle').addEventListener('click', () => {
+  handsFree = !handsFree;
+  store.set('handsFree', handsFree ? '1' : '0');
+  if (handsFree && !voiceOn) {
+    voiceOn = true; // hands-free means it talks back
+    store.set('voiceOn', '1');
+  }
+  if (!handsFree) listener.cancel();
+  quietUntilNextLine = false;
+  renderVoiceControls();
+  maybeListen();
+});
+renderVoiceControls();
+
 // ---------- boot ----------
-api('/api/game').then(render).catch(() => showSetup());
+loadVoice();
+api('/api/game')
+  .then((v) => {
+    render(v);
+    poll();
+  })
+  .catch(() => showSetup());

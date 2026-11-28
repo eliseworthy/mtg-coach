@@ -8,7 +8,8 @@
     "start": "node server.js",
     "test": "node test/smoke.js",
     "check-llm": "node scripts/check-llm.js",
-    "fetch-rules": "node scripts/fetch-rules.js"
+    "fetch-rules": "node scripts/fetch-rules.js",
+    "check-voice": "node scripts/check-voice.js"
   },
   "engines": {
     "node": ">=18"

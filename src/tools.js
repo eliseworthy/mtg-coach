@@ -88,6 +88,16 @@ export const TOOLS = [
     hand: list('Ids to put into your hand.'),
     exile: list('Ids to exile.'),
   }),
+  tool('reveal_until', "Exile (or reveal) cards from the top of YOUR library until one matches a type — for any effect that makes you do that, including the player's cards (e.g. The Borg Queen: \"target opponent exiles cards from the top of their library until they exile a creature card\"). Never ask the player to handle your library.", {
+    type: str('Card type to stop at: creature, artifact, instant, nonland, ...'),
+    to: zone('Where the cards go. Default exile.'),
+  }, ['type']),
+  tool('change_control', "Move a card between players: the player assimilates/steals one of your cards (to='player'), or you take one of theirs (to='agent'). Finds it on the battlefield, in exile, in a graveyard, etc. It remembers the owner, so it goes back to the right graveyard later.", {
+    card: str('Card id (c12 / p7) or name.'),
+    to: { type: 'string', enum: ['player', 'agent'], description: 'Who controls it now.' },
+    note: str('Counters or changes, e.g. "+1/+1 counter, Borg artifact creature".'),
+    tapped: bool('Enters tapped.'),
+  }, ['card', 'to']),
   tool('shuffle_library', 'Shuffle your library.'),
 
   // --- both players ---
@@ -113,9 +123,8 @@ export const TOOLS = [
     count: num('For add: how many copies (tokens).'),
     token: bool('For add: it is a token.'),
   }, ['action']),
-  tool('player_info', "Record other public information about the player: hand size, cards in their graveyard/exile that didn't come from the battlefield (instants, sorceries, discards), cards they've told you are in their hand (for coaching only), or a free-form note.", {
+  tool('player_info', "Record other public information about the player: hand size, cards in their graveyard/exile that didn't come from the battlefield (instants, sorceries, discards), or a free-form note.", {
     hand_count: num('Cards in their hand now.'),
-    known_hand: list('Cards they told you they hold. Replaces the previous list.'),
     graveyard_add: list('Card names that went to their graveyard.'),
     exile_add: list('Card names that went to their exile.'),
     note: str('Anything else worth remembering this game.'),
@@ -172,6 +181,10 @@ export async function runTool({ game, cards, rules, profile }, name, input) {
       return g.lookAtTop(input.count);
     case 'arrange_top':
       return g.arrangeTop(input);
+    case 'reveal_until':
+      return g.revealUntil(input.type, input.to);
+    case 'change_control':
+      return g.changeControl(input.card, input.to, { note: input.note, tapped: input.tapped });
     case 'shuffle_library':
       return g.shuffleLibrary();
     case 'change_life':

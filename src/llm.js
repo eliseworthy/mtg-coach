@@ -9,45 +9,12 @@
 //   2. ANTHROPIC_API_KEY → api.anthropic.com directly (local dev only)
 //   3. auto-discover the Anthropic connector from the gateway list
 import { createMockLLM } from './mock-llm.js';
+import { discover } from './gateway.js';
 
-const GATEWAY_LIST = 'https://api.sprites.dev/v1/gateway/list';
-
-function findAnthropicBase(json) {
-  // The list format may evolve, so search the whole response for an
-  // Anthropic-looking entry with a gateway_base_url.
-  let found = null;
-  const walk = (node) => {
-    if (found || !node || typeof node !== 'object') return;
-    if (Array.isArray(node)) return node.forEach(walk);
-    const url = node.gateway_base_url || node.gatewayBaseUrl;
-    const label = JSON.stringify(node).toLowerCase();
-    if (typeof url === 'string' && (url.includes('/anthropic/') || /"(provider|name|id|slug)":"anthropic/.test(label))) {
-      found = url;
-      return;
-    }
-    Object.values(node).forEach(walk);
-  };
-  walk(json);
-  return found;
-}
+const TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS || 120_000);
 
 export async function discoverGateway() {
-  const res = await fetch(GATEWAY_LIST);
-  const body = await res.text();
-  if (!res.ok) throw new Error(`Gateway list returned ${res.status}: ${body.slice(0, 300)}`);
-  let json;
-  try {
-    json = JSON.parse(body);
-  } catch {
-    throw new Error(`Gateway list wasn't JSON: ${body.slice(0, 300)}`);
-  }
-  const base = findAnthropicBase(json);
-  if (!base) {
-    throw new Error(
-      'No Anthropic connector found for this Sprite. Add one in the Fly.io dashboard (Connectors → Add connection → Anthropic) and give this Sprite access (Access Configuration → name prefix or allow all). Raw list: ' +
-        body.slice(0, 500),
-    );
-  }
+  const base = await discover('anthropic');
   return base.replace(/\/v1\/messages\/?$/, '').replace(/\/$/, '');
 }
 
@@ -77,8 +44,15 @@ export function makeLLM({ getGame } = {}) {
       if (key && url.startsWith('https://api.anthropic.com')) headers['x-api-key'] = key;
       let lastErr;
       for (let attempt = 0; attempt < 3; attempt++) {
-        const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
-        const text = await res.text();
+        let res;
+        let text;
+        try {
+          res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT_MS) });
+          text = await res.text();
+        } catch (e) {
+          if (e.name === 'TimeoutError' || e.name === 'AbortError') throw new Error(`Claude didn't answer within ${TIMEOUT_MS / 1000}s (${url}). Try again, or check your connection.`);
+          throw new Error(`Couldn't reach Claude at ${url}: ${e.cause?.message || e.message}`);
+        }
         if (res.ok) return JSON.parse(text);
         lastErr = new Error(`Claude request failed (${res.status}) at ${url}: ${text.slice(0, 500)}`);
         if (![429, 500, 502, 503, 529].includes(res.status)) break;

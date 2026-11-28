@@ -33,6 +33,8 @@ function summarize(c) {
     keywords: c.keywords || [],
     faces: faces && faces.length > 1 ? faces : undefined,
     scryfall_uri: c.scryfall_uri,
+    // Card image hosted by Scryfall (front face for double-faced cards).
+    image: c.image_uris?.normal || c.card_faces?.[0]?.image_uris?.normal || null,
   };
 }
 
@@ -72,12 +74,16 @@ export class CardDB {
 
   // Fetch every card we don't have yet, 75 per request (Scryfall's limit).
   async ensure(names) {
-    const missing = [...new Set(names.filter(Boolean))].filter((n) => !this.get(n));
-    if (!missing.length) return { notFound: [] };
+    const unique = [...new Set(names.filter(Boolean))];
+    const missing = unique.filter((n) => !this.get(n));
+    // Entries cached before images were added get quietly refreshed.
+    const stale = unique.filter((n) => this.get(n) && this.get(n).image === undefined);
     if (this.offline) return { notFound: missing };
+    if (!missing.length && !stale.length) return { notFound: [] };
     const notFound = [];
-    for (let i = 0; i < missing.length; i += 75) {
-      const chunk = missing.slice(i, i + 75);
+    const want = [...missing, ...stale];
+    for (let i = 0; i < want.length; i += 75) {
+      const chunk = want.slice(i, i + 75);
       try {
         const res = await fetch(`${API}/cards/collection`, {
           method: 'POST',
@@ -87,7 +93,7 @@ export class CardDB {
         if (!res.ok) throw new Error(`Scryfall returned ${res.status}`);
         const json = await res.json();
         for (const c of json.data || []) this.put(c);
-        for (const nf of json.not_found || []) notFound.push(nf.name);
+        for (const nf of json.not_found || []) if (missing.includes(nf.name)) notFound.push(nf.name);
       } catch (e) {
         console.warn('[cards] batch lookup failed:', e.message);
         notFound.push(...chunk.filter((n) => !this.get(n)));
@@ -101,7 +107,11 @@ export class CardDB {
   // Single lookup with fuzzy matching, for cards the player mentions mid-game.
   async lookup(name) {
     const hit = this.get(name);
-    if (hit || this.offline) return hit;
+    if ((hit && hit.image !== undefined) || this.offline) return hit;
+    if (hit) {
+      await this.ensure([hit.name]);
+      return this.get(name);
+    }
     try {
       const res = await fetch(`${API}/cards/named?fuzzy=${encodeURIComponent(name)}`, { headers: HEADERS });
       if (!res.ok) return null;
@@ -119,6 +129,10 @@ export class CardDB {
     if (!c) return '';
     const t = c.faces ? c.faces.map(faceText).join(' // ') : faceText(c);
     return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+  }
+
+  image(name) {
+    return this.get(name)?.image || null;
   }
 
   typeLine(name) {

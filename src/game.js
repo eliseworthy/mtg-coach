@@ -57,7 +57,7 @@ export class Game {
       winner: null,
       summary: null,
       agent: emptySide({ deckName: agentDeckName || agentDeck.commanders.join(' & ') }),
-      human: emptySide({ deckName: humanDeckName || humanDeck?.commanders?.join(' & ') || '', handCount: 7, knownHand: [] }),
+      human: emptySide({ deckName: humanDeckName || humanDeck?.commanders?.join(' & ') || '', handCount: 7, privateHand: [] }),
       agentDeckList: agentDeck.cards.map((c) => (c.count > 1 ? `${c.count} ${c.name}` : c.name)),
       humanDeckList: (humanDeck?.cards || []).map((c) => (c.count > 1 ? `${c.count} ${c.name}` : c.name)),
       log: [],
@@ -80,6 +80,12 @@ export class Game {
   // ---------- helpers ----------
   mk(name, prefix = 'c', extra = {}) {
     return { id: `${prefix}${++this.s.nextId}`, name, ...extra };
+  }
+
+  // The agent's most recent public play, shown big in the UI's card viewer.
+  spotlight(card, verb) {
+    if (!card || card.token) return;
+    this.s.spotlight = { id: card.id, name: card.name, verb, turn: this.s.turn, seq: (this.s.spotlight?.seq || 0) + 1 };
   }
 
   log(who, text) {
@@ -128,6 +134,12 @@ export class Game {
   place(side, zone, card, { position = 'top', tapped = false } = {}) {
     const c = { ...card };
     if (c.token && zone !== 'battlefield') return `${c.name} (token) left the battlefield and ceased to exist.`;
+    // A card controlled by one player but owned by the other goes back to its
+    // owner's graveyard/exile/hand/library when it leaves the battlefield.
+    if (c.owner && zone !== 'battlefield' && c.owner !== side) {
+      side = c.owner;
+      delete c.owner;
+    }
     if (c.commander && ['graveyard', 'exile', 'hand', 'library'].includes(zone)) {
       zone = 'command'; // owner always chooses the command zone
     }
@@ -235,6 +247,7 @@ export class Game {
     const c = this.take('agent', 'hand', ref);
     this.place('agent', 'battlefield', c, { tapped });
     this.s.landPlayed = true;
+    this.spotlight(c, 'played');
     return this.log('agent', `played ${c.name} (${c.id})${tapped ? ', tapped' : ''}`);
   }
 
@@ -265,6 +278,7 @@ export class Game {
     const isPermanent = this.cards?.isType(card.name, 'instant') === false && this.cards?.isType(card.name, 'sorcery') === false;
     const dest = resolvesTo || (isPermanent ? 'battlefield' : 'graveyard');
     const extra = this.place('agent', dest === 'countered' ? 'graveyard' : dest, card);
+    this.spotlight(card, 'cast');
     const t = targets ? ` targeting ${targets}` : '';
     const msg = this.log('agent', `cast ${card.name}${tax}${t}${dest === 'countered' ? ' — it was countered' : ''}${note ? ` (${note})` : ''}`);
     return [msg, `→ ${dest}${dest === 'battlefield' ? ` as ${card.id}` : ''}.`, extra, warnings.join('; ')].filter(Boolean).join(' ');
@@ -281,6 +295,7 @@ export class Game {
       card.tapped = true;
     }
     const warnings = this.tapSources(tap);
+    if (zone === 'battlefield' || zone === 'graveyard' || zone === 'command') this.spotlight(card, 'activated');
     return [this.log('agent', `activated ${card.name}${description ? `: ${description}` : ''}`), warnings.join('; ')].filter(Boolean).join(' ');
   }
 
@@ -290,6 +305,7 @@ export class Game {
     if (!from) throw new Error(`Can't find "${ref}" in ${SIDE_NAME[side]} public zones. To move a card out of the library, pass from="library".`);
     const card = this.take(side, from, ref);
     const extra = this.place(side, to, card, { position, tapped });
+    if (side === 'agent' && to === 'battlefield' && from !== 'battlefield') this.spotlight(card, 'put onto the battlefield');
     const where = to === 'library' ? `${position} of library` : to;
     return [this.log(side === 'agent' ? 'agent' : 'player', `${card.name} moved ${from} → ${where}`), extra].filter(Boolean).join(' ');
   }
@@ -351,6 +367,7 @@ export class Game {
     }
     const [card] = lib.splice(i, 1);
     this.place('agent', to, card, { tapped });
+    if (to === 'battlefield') this.spotlight(card, 'put onto the battlefield');
     shuffle(lib);
     const shown = to === 'hand' ? card.name : `${card.name} (${card.id})`;
     return this.log('agent', `searched library for ${to === 'battlefield' ? shown : 'a card'} → ${to}, then shuffled`) + (to === 'hand' ? ` [private: it was ${card.id} ${card.name}]` : '');
@@ -380,6 +397,51 @@ export class Game {
     if (h.length) parts.push(`${h.length} to hand`);
     if (e.length) parts.push(`${e.map((c) => c.name).join(', ')} exiled`);
     return this.log('agent', `arranged the top of library: ${parts.join(', ') || 'no change'}`);
+  }
+
+  // "Exile cards from the top until you exile a creature card" (The Borg
+  // Queen, cascade-style effects, Mindrender...). Works on the agent's library.
+  revealUntil(type = 'creature', to = 'exile') {
+    const lib = this.s.agent.library;
+    const want = String(type).toLowerCase().trim();
+    const matches = (name) => {
+      if (want === 'nonland') return this.cards?.isType(name, 'land') === false;
+      const t = this.cards?.isType(name, want);
+      return t === null ? false : t;
+    };
+    const moved = [];
+    let hit = null;
+    while (lib.length && moved.length < 100) {
+      const c = lib.shift();
+      this.place('agent', to, c);
+      moved.push(c);
+      if (matches(c.name)) {
+        hit = c;
+        break;
+      }
+    }
+    const list = moved.map((c) => `${c.id} ${c.name}`).join(', ') || 'nothing (library empty)';
+    this.log('agent', `exiled from the top of library until a ${want}: ${moved.map((c) => c.name).join(', ')}`);
+    return `${to === 'exile' ? 'Exiled' : 'Moved to ' + to}: ${list}. ${hit ? `The ${want} is ${hit.id} ${hit.name}${this.cards?.text(hit.name) ? ` — ${this.cards.text(hit.name, 300)}` : ''}.` : `No ${want} found.`} Tell the player what was revealed.`;
+  }
+
+  // Move a card between the players: assimilate, steal, threaten, donate.
+  // to = 'player' takes one of the agent's cards (battlefield, exile,
+  // graveyard...) onto the player's battlefield; to = 'agent' does the reverse.
+  changeControl(ref, to, { note, tapped = false } = {}) {
+    const toSide = this.side(to);
+    const fromSide = toSide === 'human' ? 'agent' : 'human';
+    const zone = this.locate(fromSide, ref, ['battlefield', 'exile', 'graveyard', 'hand', 'command']);
+    if (!zone) throw new Error(`Can't find "${ref}" among ${SIDE_NAME[fromSide]} cards.`);
+    const card = this.take(fromSide, zone, ref);
+    const c = { ...card, owner: card.owner || fromSide };
+    if (c.owner === toSide) delete c.owner; // going home
+    this.place(toSide, 'battlefield', c, { tapped });
+    const placed = this.s[toSide].battlefield[this.s[toSide].battlefield.length - 1];
+    if (note) placed.note = note;
+    if (toSide === 'agent') this.spotlight(placed, 'gained control of');
+    const who = toSide === 'human' ? this.s.playerName : 'the agent';
+    return this.log(toSide === 'human' ? 'player' : 'agent', `${card.name} (${card.id}) went from ${fromSide === 'agent' ? "the agent's" : `${this.s.playerName}'s`} ${zone} to ${who}'s battlefield${note ? ` (${note})` : ''}`);
   }
 
   shuffleLibrary() {
@@ -442,16 +504,12 @@ export class Game {
     throw new Error('action must be add, remove, or update.');
   }
 
-  playerInfo({ hand_count, known_hand, graveyard_add, exile_add, note }) {
+  playerInfo({ hand_count, graveyard_add, exile_add, note }) {
     const h = this.s.human;
     const out = [];
     if (hand_count !== undefined) {
       h.handCount = hand_count;
       out.push(`hand size ${hand_count}`);
-    }
-    if (known_hand) {
-      h.knownHand = known_hand;
-      out.push(`known hand: ${known_hand.join(', ') || '(none)'}`);
     }
     for (const n of graveyard_add || []) this.place('human', 'graveyard', this.mk(n, 'p'));
     if (graveyard_add?.length) out.push(`graveyard + ${graveyard_add.join(', ')}`);
@@ -464,11 +522,77 @@ export class Game {
     return out.length ? `Recorded ${out.join('; ')}.` : 'Nothing to record.';
   }
 
+  // The player's hand, shown only to the private coach (never to the
+  // opponent agent: it isn't in agentSnapshot or the opponent's messages).
+  setPrivateHand(names) {
+    this.s.human.privateHand = names.map((n) => String(n).trim()).filter(Boolean).slice(0, 30);
+    if (this.s.human.privateHand.length) this.s.human.handCount = this.s.human.privateHand.length;
+    return this.s.human.privateHand;
+  }
+
+  // The table from the player's side: their hand, both boards, and only
+  // public facts about the opponent (hand size, not the cards).
+  coachSnapshot() {
+    const { s } = this;
+    const a = s.agent;
+    const h = s.human;
+    const tax = (side) =>
+      Object.entries(s[side].commanderCasts)
+        .map(([n, k]) => `${n} cast ${k}× (next costs +${2 * k})`)
+        .join('; ') || 'none cast yet';
+    const whose = s.active === 'human' ? `${s.playerName}'s turn` : s.active === 'agent' ? "the opponent's turn" : 'pre-game';
+    const hand = h.privateHand?.length
+      ? h.privateHand.map((n) => `    ${n}${this.cards?.text(n) ? ` — ${this.cards.text(n, 400)}` : ' — (card text unknown: ask the player what it does)'}`).join('\n')
+      : '    (they haven\'t told you)';
+    const recent = s.log.slice(-14).map((l) => `  T${l.turn} ${l.who === 'agent' ? 'opponent' : l.who}: ${l.text}`).join('\n') || '  (nothing yet)';
+    return [
+      `Turn ${s.turn} — ${whose}`,
+      `${s.playerName.toUpperCase()} (the player you're coaching): life ${h.life} | commander tax: ${tax('human')}`,
+      `  Hand (private, shown only to you):\n${hand}`,
+      this.zoneBlock('Command zone', h.command),
+      this.zoneBlock('Battlefield', h.battlefield, { sick: true }),
+      this.zoneBlock('Graveyard', h.graveyard, { namesOnly: true }),
+      `OPPONENT (${a.deckName}): life ${a.life} | hand ${a.hand.length} cards (hidden) | library ${a.library.length} | commander tax: ${tax('agent')}`,
+      this.zoneBlock('Command zone', a.command),
+      this.zoneBlock('Battlefield', a.battlefield, { sick: true }),
+      this.zoneBlock('Graveyard', a.graveyard, { namesOnly: true }),
+      this.zoneBlock('Exile', a.exile, { namesOnly: true }),
+      `Recent log:\n${recent}`,
+    ].join('\n');
+  }
+
   endGame(winner, summary) {
     this.s.over = true;
     this.s.winner = winner;
     this.s.summary = summary;
     return this.log('game', `game over — winner: ${winner}. ${summary || ''}`);
+  }
+
+  // Every card name in this game (for refreshing the card cache).
+  allNames() {
+    const names = new Set();
+    for (const side of [this.s.agent, this.s.human]) {
+      for (const z of ALL_ZONES) for (const c of side[z] || []) if (!c.token) names.add(c.name);
+    }
+    for (const line of [...(this.s.agentDeckList || []), ...(this.s.humanDeckList || [])]) names.add(line.replace(/^\d+\s+/, ''));
+    return [...names];
+  }
+
+  // Games from before the viewer existed have no spotlight: fall back to the
+  // agent's last cast/played card from the log.
+  inferSpotlight() {
+    for (let i = this.s.log.length - 1; i >= 0; i--) {
+      const l = this.s.log[i];
+      if (l.who !== 'agent') continue;
+      const m = l.text.match(/^(cast|played) (.+?)(?: \(| targeting| —|$)/);
+      if (!m) continue;
+      const zones = ['battlefield', 'graveyard', 'exile', 'command'];
+      for (const z of zones) {
+        const c = this.s.agent[z].find((x) => x.name === m[2]);
+        if (c) return { id: c.id, name: c.name, verb: m[1], turn: l.turn, seq: 0 };
+      }
+    }
+    return null;
   }
 
   // ---------- views ----------
@@ -517,7 +641,6 @@ export class Game {
       `${s.playerName.toUpperCase()} (paper cards, as reported): life ${h.life} | hand ${h.handCount ?? '?'} | commander tax: ${tax('human')} | commander damage taken: ${cmdDmg('human')}`,
       this.zoneBlock('Command zone', h.command),
       this.zoneBlock('Battlefield', h.battlefield, { sick: true }),
-      h.knownHand?.length ? `  Cards they've told you are in their hand (coaching only): ${h.knownHand.join(', ')}` : '',
       this.zoneBlock('Graveyard', h.graveyard, { namesOnly: true }),
       this.zoneBlock('Exile', h.exile, { namesOnly: true }),
       `Recent log:\n${recent}`,
@@ -540,6 +663,7 @@ export class Game {
       sick: this.isSick(c),
       text: c.token ? c.tokenText : this.cards?.text(c.name, 400),
       type: this.cards?.typeLine(c.name) || '',
+      image: c.token ? null : this.cards?.image(c.name) || null,
     });
     const side = (x, isAgent) => ({
       deckName: x.deckName,
@@ -552,7 +676,7 @@ export class Game {
       command: x.command.map((c) => ({ ...pub(c), tax: this.commanderTax(isAgent ? 'agent' : 'human', c.name) })),
       commanderDamageTaken: x.commanderDamageTaken,
       hand: isAgent && reveal ? x.hand.map(pub) : undefined,
-      knownHand: isAgent ? undefined : x.knownHand,
+      privateHand: isAgent ? undefined : (x.privateHand || []).map((n, i) => ({ id: `h${i}`, name: n, image: this.cards?.image(n) || null, text: this.cards?.text(n, 400) || '' })),
     });
     return {
       id: s.id,
@@ -566,6 +690,11 @@ export class Game {
       winner: s.winner,
       agent: side(s.agent, true),
       human: side(s.human, false),
+      humanDeckNames: (s.humanDeckList || []).map((l) => l.replace(/^\d+\s+/, '')),
+      spotlight: (() => {
+        const sp = s.spotlight || this.inferSpotlight();
+        return sp ? { ...sp, image: this.cards?.image(sp.name) || null, text: this.cards?.text(sp.name, 600) || '', type: this.cards?.get(sp.name)?.type_line || '' } : null;
+      })(),
       log: s.log.slice(-60),
       transcript: s.transcript,
     };

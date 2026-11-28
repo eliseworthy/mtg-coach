@@ -24,6 +24,7 @@ const { Game } = await import('../src/game.js');
 const { Rules } = await import('../src/rules.js');
 const { Profile } = await import('../src/profile.js');
 const { runAgent, splitVoices, prepareMessages } = await import('../src/agent.js');
+const { systemBlocks } = await import('../src/prompts.js');
 const { createMockLLM } = await import('../src/mock-llm.js');
 
 let passed = 0;
@@ -57,6 +58,17 @@ await test('finds commander from *CMDR* and from an MTGO sideboard', () => {
   assert.deepEqual(mtgo.commanders, ['Talrand, Sky Summoner']);
   assert.equal(mtgo.total, 100);
   assert.equal(mtgo.warnings.length, 0);
+});
+await test("Moxfield plain-text export + '1 Name' typed in the commander box", () => {
+  // Moxfield's plain-text export: alphabetical, commander listed like any card.
+  const list = ['1 All Is Dust', '1 Sol Ring', '1 Ulalek, Fused Atrocity', '97 Wastes'].join('\n');
+  for (const typed of ['1 Ulalek, Fused Atrocity', 'ulalek, fused atrocity', 'Ulalek', '1x Ulalek, Fused Atrocity (MH3) 2']) {
+    const d = parseDecklist(list, typed);
+    assert.deepEqual(d.commanders, ['Ulalek, Fused Atrocity'], typed);
+    assert.ok(!d.cards.some((c) => c.name.includes('Ulalek')), `commander left in library for "${typed}"`);
+    assert.equal(d.total, 100, typed);
+    assert.equal(d.warnings.length, 0, `${typed}: ${d.warnings}`);
+  }
 });
 await test('commander override wins', () => {
   const d = parseDecklist('1 Talrand, Sky Summoner\n98 Island', 'Talrand, Sky Summoner');
@@ -149,6 +161,63 @@ await test('library manipulation and tokens', () => {
   assert.ok(!a.graveyard.some((c) => c.token), 'tokens cease to exist');
 });
 
+await test('card viewer: spotlight follows the agent\'s public plays', () => {
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper', firstPlayer: 'agent' }, cards);
+  const a = g.s.agent;
+  a.library.push(...a.hand.splice(0));
+  const pull = (name) => a.hand.push(a.library.splice(a.library.findIndex((c) => c.name === name), 1)[0]);
+  pull('Forest');
+  pull('Sol Ring');
+  assert.equal(g.publicView().spotlight, null);
+  g.startTurn();
+  g.playLand('Forest');
+  assert.equal(g.publicView().spotlight.verb, 'played');
+  g.castSpell('Sol Ring', { tap: ['Forest'] });
+  const spot = g.publicView().spotlight;
+  assert.equal(spot.name, 'Sol Ring');
+  assert.equal(spot.verb, 'cast');
+  assert.match(spot.text, /Add \{C\}\{C\}/);
+  const seq = spot.seq;
+  g.createTokens({ name: 'Treasure' });
+  g.drawCards(1);
+  assert.equal(g.publicView().spotlight.seq, seq, 'tokens and draws do not take the spotlight');
+  assert.ok('image' in g.publicView().agent.battlefield[0]);
+  // Games saved before the viewer existed: infer the last play from the log.
+  delete g.s.spotlight;
+  assert.equal(g.publicView().spotlight.name, 'Sol Ring');
+  assert.equal(g.publicView().spotlight.verb, 'cast');
+  assert.ok(g.allNames().includes('Talrand, Sky Summoner'));
+  assert.ok(g.allNames().includes('Island'), 'decklist names without counts');
+});
+await test('card cache refreshes old entries to pick up images', async () => {
+  const file = path.join(tmp, 'cards-stale.json');
+  fs.writeFileSync(file, JSON.stringify({ 'sol ring': { name: 'Sol Ring', type_line: 'Artifact', oracle_text: '{T}: Add {C}{C}.' } }));
+  const db = new CardDB(file);
+  db.offline = false;
+  const realFetch = globalThis.fetch;
+  let asked = [];
+  globalThis.fetch = async (url, opts) => {
+    asked = JSON.parse(opts.body).identifiers.map((i) => i.name);
+    const data = asked.filter((n) => n !== 'Nope Card').map((name) => ({ name, type_line: 'Artifact', oracle_text: 'x', image_uris: { normal: `https://cards.scryfall.io/normal/${encodeURIComponent(name)}.jpg` } }));
+    return new Response(JSON.stringify({ data, not_found: asked.includes('Nope Card') ? [{ name: 'Nope Card' }] : [] }), { status: 200 });
+  };
+  try {
+    const { notFound } = await db.ensure(['Sol Ring', 'Nope Card']);
+    assert.deepEqual(asked.sort(), ['Nope Card', 'Sol Ring']);
+    assert.deepEqual(notFound, ['Nope Card']);
+    assert.match(db.image('Sol Ring'), /scryfall/);
+    asked = [];
+    await db.ensure(['Sol Ring']);
+    assert.deepEqual(asked, [], 'no refetch once the image is cached');
+    // lookup() also refreshes an old entry (a card the player mentions mid-game).
+    db.cards['island'] = { name: 'Island', type_line: 'Basic Land — Island', oracle_text: '' };
+    const isl = await db.lookup('Island');
+    assert.deepEqual(asked, ['Island']);
+    assert.match(isl.image, /scryfall/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
 await test('snapshot hides nothing from the agent, public view hides its hand', () => {
   const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper', firstPlayer: 'human' }, cards);
   const snap = g.agentSnapshot();
@@ -158,6 +227,19 @@ await test('snapshot hides nothing from the agent, public view hides its hand', 
   assert.equal(pub.agent.hand, undefined);
   assert.equal(pub.agent.handCount, 7);
   assert.equal(g.publicView({ reveal: true }).agent.hand.length, 7);
+});
+
+await test('private hand: the coach sees it, the opponent never does', () => {
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Elise', firstPlayer: 'human' }, cards);
+  g.setPrivateHand(['Counterspell', 'Island']);
+  assert.equal(g.s.human.handCount, 2);
+  const opp = g.agentSnapshot();
+  assert.ok(!opp.includes('Counterspell'), 'opponent snapshot must not include the hand');
+  const coach = g.coachSnapshot();
+  assert.match(coach, /Hand \(private, shown only to you\):\n\s+Counterspell — \{U\}\{U\} Instant — Counter target spell\./);
+  for (const c of g.s.agent.hand) assert.ok(!coach.includes(`${c.id} ${c.name}`), 'coach must not see the opponent hand');
+  assert.match(coach, /hand 7 cards \(hidden\)/);
+  assert.deepEqual(g.publicView().human.privateHand.map((c) => c.name), ['Counterspell', 'Island']);
 });
 
 console.log('agent loop');
@@ -190,6 +272,7 @@ await test('prepareMessages merges back-to-back user turns after an error', () =
 });
 await test('tool schemas are well-formed for the Messages API', async () => {
   const { TOOLS } = await import('../src/tools.js');
+  assert.ok(!JSON.stringify(TOOLS).includes('known_hand'), 'opponent has no way to record the hand');
   const names = new Set();
   for (const t of TOOLS) {
     assert.match(t.name, /^[a-zA-Z0-9_-]{1,64}$/);
@@ -214,6 +297,145 @@ await test('mock model takes a turn through the tools', async () => {
   assert.ok(game.s.transcript.some((t) => t.role === 'coach'));
 });
 
+await test('thinking blocks are kept in the tool loop, with room to think', async () => {
+  const game = Game.create({ agentDeck, humanDeck, playerName: 'Elise', firstPlayer: 'human' }, cards);
+  const bodies = [];
+  let step = 0;
+  const llm = {
+    async create(body) {
+      bodies.push(JSON.parse(JSON.stringify(body)));
+      step++;
+      if (step === 1) return { stop_reason: 'tool_use', content: [{ type: 'thinking', thinking: '', signature: 'sig1' }, { type: 'tool_use', id: 'tu1', name: 'start_my_turn', input: {} }] };
+      return { stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '', signature: 'sig2' }, { type: 'text', text: 'Untap, draw. Your move.' }] };
+    },
+  };
+  await runAgent({ game, cards, rules: new Rules(), profile: new Profile(path.join(tmp, 'p-think.json')), llm }, 'Elise: your turn');
+  assert.ok(bodies[0].max_tokens >= 8000, 'room for thinking');
+  assert.equal(bodies[0].output_config.effort, 'medium');
+  const second = bodies[1].messages.find((m) => m.role === 'assistant');
+  assert.deepEqual(second.content.map((b) => b.type), ['thinking', 'tool_use'], 'thinking block passed back unchanged');
+  assert.equal(second.content[0].signature, 'sig1');
+  assert.equal(game.s.transcript.at(-1).text, 'Untap, draw. Your move.');
+});
+
+await test('old thinking is dropped; the current turn stays byte-identical across steps', () => {
+  const T = (text) => ({ role: 'user', content: [{ type: 'text', text }] });
+  const history = [
+    T('turn 1\n\n<game_state>\nOLD\n</game_state>'),
+    { role: 'assistant', content: [{ type: 'thinking', thinking: '', signature: 'old' }, { type: 'text', text: 'ok' }] },
+    T('turn 2\n\n<game_state>\nNEW\n</game_state>'),
+    { role: 'assistant', content: [{ type: 'thinking', thinking: '', signature: 'cur' }, { type: 'tool_use', id: 't1', name: 'start_my_turn', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+  ];
+  const step1 = prepareMessages(history);
+  assert.deepEqual(step1[1].content.map((b) => b.type), ['text'], 'previous-turn thinking removed');
+  assert.deepEqual(step1[3].content.map((b) => b.type), ['thinking', 'tool_use'], 'current-turn thinking kept');
+  assert.equal(step1[0].content[0].text, 'turn 1', 'old snapshot stripped');
+  const longer = [...history, { role: 'assistant', content: [{ type: 'thinking', thinking: '', signature: 'cur2' }, { type: 'tool_use', id: 't2', name: 'end_my_turn', input: {} }] }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2', content: 'ok' }] }];
+  const step2 = prepareMessages(longer);
+  assert.deepEqual(step2.slice(0, step1.length - 1), step1.slice(0, step1.length - 1), 'prefix unchanged within a turn');
+  // A long game: the window is fixed by the turn start, not the growing tail.
+  const big = [];
+  for (let i = 0; i < 60; i++) big.push(T(`msg ${i}`), { role: 'assistant', content: [{ type: 'text', text: `r ${i}` }] });
+  big.push(T('now'));
+  const a = prepareMessages(big);
+  const b = prepareMessages([...big, { role: 'assistant', content: [{ type: 'tool_use', id: 'x', name: 'end_my_turn', input: {} }] }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', content: 'ok' }] }]);
+  assert.deepEqual(b.slice(0, a.length), a, 'trimming does not move mid-turn');
+  assert.equal(a[0].role, 'user');
+});
+
+await test('Riker & his Imzadi: he plays Riker and calls the player Deanna', () => {
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Deanna', persona: 'riker_imzadi' }, cards);
+  const sys = JSON.stringify(systemBlocks(g.s, new Profile(path.join(tmp, 'p-imzadi.json'))));
+  assert.match(sys, /Commander William T\. Riker/);
+  assert.match(sys, /Counselor Deanna Troi, your Imzadi/);
+  assert.match(sys, /PG/);
+  assert.match(sys, /short signature phrase/);
+});
+
+await test('instructions stay fixed for the whole turn, even when memory changes mid-turn', async () => {
+  const game = Game.create({ agentDeck, humanDeck, playerName: 'Elise', firstPlayer: 'human' }, cards);
+  const profile = new Profile(path.join(tmp, 'p-frozen.json'));
+  const systems = [];
+  let step = 0;
+  const llm = {
+    async create(body) {
+      systems.push(JSON.stringify(body.system));
+      step++;
+      if (step === 1) return { stop_reason: 'tool_use', content: [{ type: 'thinking', thinking: '', signature: 'a' }, { type: 'tool_use', id: 'e1', name: 'end_game', input: { winner: 'player', summary: 'Elise won.', lessons: ['Holds up mana well.'] } }] };
+      return { stop_reason: 'end_turn', content: [{ type: 'text', text: '<coach>Great game.</coach>' }] };
+    },
+  };
+  await runAgent({ game, cards, rules: new Rules(), profile, llm }, 'Elise: I attack for lethal');
+  assert.equal(systems.length, 2);
+  assert.equal(systems[0], systems[1], 'same instructions on both steps');
+  assert.equal(profile.d.lessons.length, 1, 'the memory was still saved');
+  assert.match(JSON.stringify(systemBlocks(game.s, profile)), /Holds up mana well/, 'and shows up from the next turn');
+});
+
+await test('a rejected thinking signature retries without thinking instead of failing', async () => {
+  const game = Game.create({ agentDeck, humanDeck, playerName: 'Elise', firstPlayer: 'human' }, cards);
+  const bodies = [];
+  let calls = 0;
+  const llm = {
+    async create(body) {
+      calls++;
+      bodies.push(JSON.parse(JSON.stringify(body)));
+      if (calls === 1) return { stop_reason: 'tool_use', content: [{ type: 'thinking', thinking: '', signature: 'x' }, { type: 'tool_use', id: 's1', name: 'start_my_turn', input: {} }] };
+      if (calls === 2) throw new Error('Claude request failed (400): messages.3.content.0: Invalid `signature` in `thinking` block.');
+      return { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Your turn.' }] };
+    },
+  };
+  await runAgent({ game, cards, rules: new Rules(), profile: new Profile(path.join(tmp, 'p-retry.json')), llm }, 'Elise: go');
+  assert.equal(calls, 3);
+  const retried = bodies[2].messages.filter((m) => m.role === 'assistant').flatMap((m) => m.content.map((b) => b.type));
+  assert.ok(!retried.includes('thinking'), 'retry has no thinking blocks');
+  assert.equal(game.s.transcript.at(-1).text, 'Your turn.');
+});
+
+await test("reveal_until and change_control handle The Borg Queen's trigger", () => {
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Elise', firstPlayer: 'human' }, cards);
+  const lib = g.s.agent.library;
+  lib.push(...g.s.agent.hand.splice(0)); // the opening hand may hold the cards we need
+  const take = (name) => {
+    const i = lib.findIndex((c) => c.name === name);
+    assert.ok(i >= 0, `${name} not in library`);
+    return lib.splice(i, 1)[0];
+  };
+  lib.unshift(take('Forest'), take('Sol Ring'), take('Llanowar Elves'));
+  const out = g.revealUntil('creature');
+  assert.match(out, /The creature is c\d+ Llanowar Elves/);
+  assert.deepEqual(g.s.agent.exile.map((c) => c.name), ['Forest', 'Sol Ring', 'Llanowar Elves']);
+  // Assimilate it: Elise controls the elf now.
+  g.changeControl('Llanowar Elves', 'player', { note: '+1/+1 counter, Borg artifact creature' });
+  const elf = g.s.human.battlefield.find((c) => c.name === 'Llanowar Elves');
+  assert.equal(elf.owner, 'agent');
+  assert.equal(elf.note, '+1/+1 counter, Borg artifact creature');
+  assert.ok(!g.s.agent.exile.some((c) => c.name === 'Llanowar Elves'));
+  // When it dies it goes to its owner's graveyard.
+  g.playerPermanent({ action: 'remove', id: elf.id, to: 'graveyard' });
+  assert.ok(g.s.agent.graveyard.some((c) => c.name === 'Llanowar Elves'));
+  assert.ok(!g.s.human.graveyard.some((c) => c.name === 'Llanowar Elves'));
+});
+
+await test('coach: a thinking-only answer is reported, not shown as advice', async () => {
+  const { askCoach } = await import('../src/coach.js');
+  const game = Game.create({ agentDeck, humanDeck, playerName: 'Elise', firstPlayer: 'human' }, cards);
+  game.setPrivateHand(['Counterspell']);
+  let body;
+  const llm = { async create(b) { body = b; return { stop_reason: 'max_tokens', content: [{ type: 'thinking', thinking: '', signature: 's' }], usage: { output_tokens: 12000 } }; } };
+  await askCoach({ game, profile: new Profile(path.join(tmp, 'p-coach.json')), llm }, 'what now?');
+  assert.ok(body.max_tokens >= 12000);
+  assert.equal(body.output_config.effort, 'high');
+  assert.equal(game.s.transcript.at(-1).role, 'system');
+  assert.match(game.s.transcript.at(-1).text, /ran out of room while thinking/);
+  assert.equal(game.s.coachMessages.length, 0, 'unanswered question removed from coach history');
+  const ok = { async create() { return { stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '', signature: 's' }, { type: 'text', text: 'Hold up Counterspell.' }] }; } };
+  await askCoach({ game, profile: new Profile(path.join(tmp, 'p-coach.json')), llm: ok }, 'what now?');
+  assert.equal(game.s.transcript.at(-1).text, 'Hold up Counterspell.');
+  assert.equal(game.s.coachMessages.length, 2);
+});
+
 console.log('rules + memory');
 await test('rules search finds commander damage', () => {
   const r = new Rules(path.join(tmp, 'rules.txt'));
@@ -233,6 +455,180 @@ await test('profile remembers lessons and results', () => {
   assert.match(again.block('Cooper'), /Cooper: 1, you: 0/);
 });
 
+console.log('env');
+await test('.env: an empty placeholder followed by the real key works', async () => {
+  const { loadEnv } = await import('../src/store.js');
+  const file = path.join(tmp, 'test.env');
+  fs.writeFileSync(file, ['ANTHROPIC_TESTKEY=sk-1', 'EL_TESTKEY=', 'DG_TESTKEY=dg-1', 'EL_TESTKEY=sk_real', 'export QUOTED_TESTKEY="q 1"', "SINGLE_TESTKEY='s1'", 'EMPTY_LATER_TESTKEY=keep', 'EMPTY_LATER_TESTKEY=', '# comment', ''].join('\n'));
+  for (const k of ['ANTHROPIC_TESTKEY', 'EL_TESTKEY', 'DG_TESTKEY', 'QUOTED_TESTKEY', 'SINGLE_TESTKEY', 'EMPTY_LATER_TESTKEY']) delete process.env[k];
+  process.env.DG_TESTKEY = 'from-shell';
+  loadEnv(file);
+  assert.equal(process.env.EL_TESTKEY, 'sk_real');
+  assert.equal(process.env.ANTHROPIC_TESTKEY, 'sk-1');
+  assert.equal(process.env.QUOTED_TESTKEY, 'q 1');
+  assert.equal(process.env.SINGLE_TESTKEY, 's1');
+  assert.equal(process.env.EMPTY_LATER_TESTKEY, 'keep');
+  assert.equal(process.env.DG_TESTKEY, 'from-shell', 'real environment wins');
+});
+
+console.log('voice');
+const voiceMod = await import('../src/voice.js');
+const { speechText, keytermsFor, pickDefaultVoice, makeVoice } = voiceMod;
+
+await test('speech text reads mana and drops card ids', () => {
+  assert.equal(speechText('Cultivate (c33) for {2}{G}, then {T}: add {C}{C}.'), 'Cultivate for two green, then tap: add colorless colorless.');
+  assert.equal(speechText('<coach>Attack with c12 Llanowar Elves</coach>'), 'Attack with Llanowar Elves');
+  assert.equal(speechText('**Bold** move'), 'Bold move');
+});
+
+await test('keyterms prioritise commanders and the player\'s cards', () => {
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Elise' }, cards);
+  const k = keytermsFor(g);
+  assert.equal(k[0], 'Talrand, Sky Summoner');
+  assert.ok(k.includes('Omnath, Locus of Mana'));
+  assert.ok(k.includes('Counterspell'));
+  assert.ok(!k.includes('Island'), 'basic lands skipped');
+  assert.ok(k.length <= 70);
+});
+
+await test('default voice prefers a confident American male', () => {
+  const v = pickDefaultVoice([
+    { id: 'a', labels: { gender: 'female', accent: 'american' } },
+    { id: 'b', labels: { gender: 'male', accent: 'british' } },
+    { id: 'c', labels: { gender: 'male', accent: 'american', description: 'deep' } },
+  ]);
+  assert.equal(v.id, 'c');
+});
+
+await test('voice casting: each character gets a fitting, distinct voice', () => {
+  const { castVoice } = voiceMod;
+  const v = (id, name, labels) => ({ id, name, labels, description: Object.values(labels).join(', ') });
+  const voices = [
+    v('sa', 'Sarah', { gender: 'female', accent: 'american', age: 'young', description: 'soft' }),
+    v('br', 'Brian', { gender: 'male', accent: 'american', age: 'middle aged', description: 'deep' }),
+    v('bi', 'Bill', { gender: 'male', accent: 'american', age: 'old', description: 'trustworthy' }),
+    v('da', 'Daniel', { gender: 'male', accent: 'british', age: 'middle aged', description: 'authoritative' }),
+    v('li', 'Liam', { gender: 'male', accent: 'american', age: 'young', description: 'articulate' }),
+    v('gi', 'Gigi', { gender: 'female', accent: 'american', age: 'young', description: 'childish' }),
+  ];
+  assert.equal(castVoice(voices, 'riker').id, 'br');
+  assert.equal(castVoice(voices, 'riker_imzadi').id, 'br');
+  assert.equal(castVoice(voices, 'weird_uncle').id, 'bi');
+  assert.equal(castVoice(voices, 'friendly').id, 'li');
+  assert.equal(castVoice(voices, 'focused').id, 'da');
+  assert.equal(castVoice(voices, 'riker', 'coach').id, 'sa');
+  // No preferred names in the account: it still casts by labels.
+  const unnamed = voices.map((x, i) => ({ ...x, name: `Voice ${i}` }));
+  assert.equal(castVoice(unnamed, 'riker').id, 'br');
+  assert.equal(castVoice(unnamed, 'riker', 'coach').id, 'sa');
+  // The coach never shares a voice with the opponent.
+  assert.notEqual(castVoice([voices[1]], 'riker', 'coach', { exclude: 'br' })?.id, undefined);
+});
+
+async function withFetch(handler, fn) {
+  const real = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, opts = {}) => {
+    calls.push({ url: String(url), opts });
+    return handler(String(url), opts);
+  };
+  try {
+    await fn(calls);
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+function withEnv(vars, fn) {
+  const saved = {};
+  for (const k of Object.keys(vars)) {
+    saved[k] = process.env[k];
+    if (vars[k] === undefined) delete process.env[k];
+    else process.env[k] = vars[k];
+  }
+  return Promise.resolve(fn()).finally(() => {
+    for (const k of Object.keys(saved)) saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k]);
+  });
+}
+
+await test('ElevenLabs speaks with the chosen voice, and caches the audio', () =>
+  withEnv({ ELEVENLABS_API_KEY: 'el-test', DEEPGRAM_API_KEY: 'dg-test', ELEVENLABS_BASE_URL: undefined, DEEPGRAM_BASE_URL: undefined }, () =>
+    withFetch(
+      (url) => {
+        if (url.endsWith('/v1/voices')) return new Response(JSON.stringify({ voices: [{ voice_id: 'v1', name: 'Will', labels: { gender: 'male', accent: 'american' }, preview_url: 'https://x/p.mp3' }] }));
+        if (url.includes('/v1/text-to-speech/')) return new Response(Buffer.from('MP3DATA'));
+        return new Response('nope', { status: 404 });
+      },
+      async (calls) => {
+        const voice = makeVoice({ cacheDir: path.join(tmp, 'tts') });
+        const st = await voice.status();
+        assert.equal(st.speak, 'elevenlabs (API key)');
+        assert.equal(st.listen, 'deepgram (API key)');
+        assert.equal(st.defaultVoice, 'v1');
+        const audio = await voice.speak('Your move, Number One. {2}{G}', { voiceId: 'v1' });
+        assert.equal(audio.toString(), 'MP3DATA');
+        const tts = calls.find((c) => c.url.includes('/text-to-speech/'));
+        assert.match(tts.url, /api\.elevenlabs\.io\/v1\/text-to-speech\/v1\?/);
+        assert.equal(tts.opts.headers['xi-api-key'], 'el-test');
+        assert.equal(JSON.parse(tts.opts.body).text, 'Your move, Number One. two green');
+        const before = calls.length;
+        await voice.speak('Your move, Number One. {2}{G}', { voiceId: 'v1' });
+        assert.equal(calls.length, before, 'second time comes from the cache');
+      },
+    ),
+  ),
+);
+
+await test('Deepgram transcribes with card names as keyterms', () =>
+  withEnv({ DEEPGRAM_API_KEY: 'dg-test', ELEVENLABS_API_KEY: undefined, DEEPGRAM_BASE_URL: undefined, ELEVENLABS_BASE_URL: undefined }, () =>
+    withFetch(
+      (url) => {
+        if (url.includes('/v1/listen')) return new Response(JSON.stringify({ results: { channels: [{ alternatives: [{ transcript: 'I cast Talrand, Sky Summoner.' }] }] } }));
+        if (url.includes('/v1/speak')) return new Response(Buffer.from('DGMP3'));
+        if (url.includes('sprites.dev')) return new Response('unauthorized', { status: 401 });
+        return new Response('nope', { status: 404 });
+      },
+      async (calls) => {
+        const voice = makeVoice({ cacheDir: path.join(tmp, 'tts2') });
+        const text = await voice.listen(Buffer.from('audio'), 'audio/webm', ['Talrand, Sky Summoner', 'mana']);
+        assert.equal(text, 'I cast Talrand, Sky Summoner.');
+        const call = calls.find((c) => c.url.includes('/v1/listen'));
+        const u = new URL(call.url);
+        assert.equal(u.searchParams.get('model'), 'nova-3');
+        assert.deepEqual(u.searchParams.getAll('keyterm'), ['Talrand, Sky Summoner', 'mana']);
+        assert.equal(call.opts.headers.Authorization, 'Token dg-test');
+        assert.equal(call.opts.headers['Content-Type'], 'audio/webm');
+        // No ElevenLabs: Deepgram speaks instead.
+        const st = await voice.status();
+        assert.equal(st.speak, 'deepgram (API key)');
+        assert.equal((await voice.speak('Hello')).toString(), 'DGMP3');
+        assert.match(calls.find((c) => c.url.includes('/v1/speak')).url, /model=aura-2/);
+      },
+    ),
+  ),
+);
+
+await test('no voice services: status says so and speak refuses', () =>
+  withEnv({ DEEPGRAM_API_KEY: undefined, ELEVENLABS_API_KEY: undefined, DEEPGRAM_BASE_URL: undefined, ELEVENLABS_BASE_URL: undefined }, () =>
+    withFetch(
+      () => new Response('unauthorized', { status: 401 }),
+      async () => {
+        const voice = makeVoice({ cacheDir: path.join(tmp, 'tts3') });
+        const st = await voice.status();
+        assert.equal(st.speak, null);
+        assert.equal(st.listen, null);
+        await assert.rejects(voice.speak('hi'), /No voice service/);
+      },
+    ),
+  ),
+);
+
+await test('connector mode: no keys, base URL from the Sprites gateway list', async () => {
+  const { findBase } = await import('../src/gateway.js');
+  const list = { connections: [{ provider: 'anthropic', gateway_base_url: 'https://api.sprites.dev/v1/gateway/anthropic/conn_a' }, { provider: 'deepgram', gateway_base_url: 'https://api.sprites.dev/v1/gateway/deepgram/conn_d' }] };
+  assert.equal(findBase(list, 'deepgram'), 'https://api.sprites.dev/v1/gateway/deepgram/conn_d');
+  assert.equal(findBase(list, 'elevenlabs'), null);
+});
+
 console.log('http server');
 await test('serves the UI and plays through the API', async () => {
   const port = 18000 + Math.floor(Math.random() * 1000);
@@ -246,7 +642,7 @@ await test('serves the UI and plays through the API', async () => {
   child.stderr.on('data', (d) => (log += d));
   try {
     const base = `http://127.0.0.1:${port}`;
-    for (let i = 0; i < 50 && !log.includes('listening'); i++) await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 150 && !log.includes('listening'); i++) await new Promise((r) => setTimeout(r, 100));
     assert.match(log, /listening/, log);
     const html = await (await fetch(base)).text();
     assert.match(html, /MTG Coach/);
@@ -262,14 +658,53 @@ await test('serves the UI and plays through the API', async () => {
       playerName: 'Cooper',
       firstPlayer: 'human',
     });
-    assert.equal(start.status, 200, JSON.stringify(start.data));
+    assert.equal(start.status, 202, JSON.stringify(start.data));
     assert.equal(start.data.view.agent.handCount, 7);
+    const idle = async () => {
+      for (let i = 0; i < 150; i++) {
+        const v = await (await fetch(`${base}/api/game`)).json();
+        if (!v.busy) return v;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error('agent never finished');
+    };
+    let v = await idle();
+    assert.ok(v.transcript.some((t) => t.role === 'opponent'), 'agent greeted');
+    // The player's message is saved before the agent finishes.
     const turn = await post('/api/message', { text: "I'm done — passing the turn to you." });
-    assert.equal(turn.status, 200, JSON.stringify(turn.data));
-    assert.equal(turn.data.view.agent.battlefield.length, 1);
-    assert.equal(turn.data.view.active, 'human');
+    assert.equal(turn.status, 202, JSON.stringify(turn.data));
+    assert.equal(turn.data.view.busy, true);
+    assert.equal(turn.data.view.transcript.at(-1).role, 'user');
+    const saved0 = JSON.parse(fs.readFileSync(path.join(tmp, 'games', `${turn.data.view.id}.json`), 'utf8'));
+    assert.equal(saved0.transcript.at(-1).role, 'user', 'player message saved immediately');
+    v = await idle();
+    assert.equal(v.agent.battlefield.length, 1);
+    assert.equal(v.active, 'human');
+    assert.deepEqual(v.progress, []);
     const saved = JSON.parse(fs.readFileSync(path.join(tmp, 'current.json'), 'utf8'));
     assert.ok(fs.existsSync(path.join(tmp, 'games', `${saved.id}.json`)), 'game persisted to disk');
+    // Playing by voice: the agent is told to keep it short and speakable.
+    const vmsg = await post('/api/message', { text: 'Coach me', voice: true });
+    assert.equal(vmsg.status, 202);
+    await idle();
+    const afterVoice = JSON.parse(fs.readFileSync(path.join(tmp, 'games', `${v.id}.json`), 'utf8'));
+    assert.match(JSON.stringify(afterVoice.messages.at(-2) || afterVoice.messages), /playing by voice/);
+
+    // Private coach: hand goes in, advice comes out, opponent never sees it.
+    const hand = await post('/api/hand', { hand: ['counterspell', 'Island'] });
+    assert.equal(hand.status, 200, JSON.stringify(hand.data));
+    assert.deepEqual(hand.data.view.human.privateHand.map((c) => c.name), ['Counterspell', 'Island']);
+    const ask = await post('/api/coach', { question: 'Should I hold up mana?' });
+    assert.equal(ask.status, 202, JSON.stringify(ask.data));
+    v = await idle();
+    const last = v.transcript.at(-1);
+    assert.equal(last.role, 'coach');
+    assert.equal(last.private, true);
+    assert.match(last.text, /cast Counterspell/);
+    const savedGame = JSON.parse(fs.readFileSync(path.join(tmp, 'games', `${v.id}.json`), 'utf8'));
+    assert.ok(!JSON.stringify(savedGame.messages).includes('Hand (private'), "the opponent's history has no hand");
+    assert.ok(JSON.stringify(savedGame.coachMessages).includes('Counterspell'));
+
     const status = await (await fetch(`${base}/api/status`)).json();
     assert.equal(status.llm, 'mock');
     assert.equal(status.rulesLoaded, true);
