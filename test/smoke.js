@@ -573,6 +573,9 @@ await test('ElevenLabs speaks with the chosen voice, and caches the audio', () =
         const before = calls.length;
         await voice.speak('Your move, Number One. {2}{G}', { voiceId: 'v1' });
         assert.equal(calls.length, before, 'second time comes from the cache');
+        // No voice ID: the server casts by character (what the app does now).
+        await voice.speak('Deanna, you are bluffing.', { persona: 'riker_imzadi', role: 'opponent' });
+        assert.match(calls.at(-1).url, /\/v1\/text-to-speech\/v1\?/, 'Riker gets the cast voice');
       },
     ),
   ),
@@ -627,6 +630,11 @@ await test('connector mode: no keys, base URL from the Sprites gateway list', as
   const list = { connections: [{ provider: 'anthropic', gateway_base_url: 'https://api.sprites.dev/v1/gateway/anthropic/conn_a' }, { provider: 'deepgram', gateway_base_url: 'https://api.sprites.dev/v1/gateway/deepgram/conn_d' }] };
   assert.equal(findBase(list, 'deepgram'), 'https://api.sprites.dev/v1/gateway/deepgram/conn_d');
   assert.equal(findBase(list, 'elevenlabs'), null);
+  // Naming differences between our names and Fly.io's still match.
+  const odd = { items: [{ provider: 'Eleven-Labs', gateway_base_url: 'https://api.sprites.dev/v1/gateway/eleven_labs/c1' }, { name: 'Deepgram STT', gateway_base_url: 'https://api.sprites.dev/v1/gateway/deepgram/c2' }] };
+  assert.equal(findBase(odd, 'elevenlabs'), 'https://api.sprites.dev/v1/gateway/eleven_labs/c1');
+  assert.equal(findBase(odd, 'deepgram'), 'https://api.sprites.dev/v1/gateway/deepgram/c2');
+  assert.equal(findBase(odd, 'anthropic'), null);
 });
 
 console.log('http server');

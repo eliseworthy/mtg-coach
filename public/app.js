@@ -109,6 +109,7 @@ $('#setupForm').addEventListener('submit', async (e) => {
       }
     }
     startingNewGame = true;
+    localNotes.length = 0; // a fresh chat for a fresh game
     stopSpeaking();
     const data = await api('/api/game', body);
     render(data.view);
@@ -232,8 +233,7 @@ async function saveHand(hand) {
     const data = await api('/api/hand', { hand });
     render(data.view);
   } catch (e) {
-    view.transcript.push({ role: 'system', text: `Couldn't save your hand: ${e.message}` });
-    renderTranscript();
+    note(`Couldn't save your hand: ${e.message}`);
   }
 }
 
@@ -275,8 +275,7 @@ async function askTheCoach(question) {
     waiting = false;
     if (e.view) render(e.view);
     else {
-      view.transcript.push({ role: 'system', text: `Error: ${e.message}` });
-      renderTranscript();
+      note(`Error: ${e.message}`);
     }
   }
   poll();
@@ -382,13 +381,22 @@ $('#viewerBack').addEventListener('click', () => {
   renderViewer();
 });
 
+// Notices from the browser itself (errors, voice fallbacks). They're kept
+// separately so a refresh of the game view from the server doesn't erase them.
+const localNotes = [];
+function note(text) {
+  localNotes.push({ role: 'system', text, ts: Date.now(), local: true });
+  if (view) renderTranscript();
+}
+
 function renderTranscript() {
   const t = $('#transcript');
   const label = { user: view.playerName, opponent: opponentName(), coach: 'The coach', system: '' };
   const busy = waiting || view.busy;
   const latest = view.progress?.length ? `<span class="progress">${esc(view.progress[view.progress.length - 1])}</span>` : '';
   const atBottom = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
-  t.innerHTML = view.transcript
+  const entries = localNotes.length ? [...view.transcript, ...localNotes].sort((a, b) => (a.ts || 0) - (b.ts || 0)) : view.transcript;
+  t.innerHTML = entries
     .map((m) => {
       const who = m.private ? (m.role === 'user' ? `${view.playerName}, privately to the coach` : 'The coach, privately') : label[m.role];
       return `<div class="msg ${m.role}${m.private ? ' private' : ''}">${who ? `<div class="label">${esc(who)}</div>` : ''}<div class="text">${fmt(m.text)}</div></div>`;
@@ -418,8 +426,7 @@ async function poll() {
       } catch (e) {
         if (++failures >= 8) {
           view.busy = false;
-          view.transcript.push({ role: 'system', text: `Lost touch with the server (${e.message}). Refresh the page to reconnect.` });
-          renderTranscript();
+          note(`Lost touch with the server (${e.message}). Refresh the page to reconnect.`);
         }
       }
     }
@@ -443,8 +450,7 @@ async function say(text) {
     waiting = false;
     if (e.view) render(e.view);
     else {
-      view.transcript.push({ role: 'system', text: `Error: ${e.message}` });
-      renderTranscript();
+      note(`Error: ${e.message}`);
     }
   }
   poll();
@@ -533,14 +539,20 @@ function cleanForBrowser(text) {
   return text.replace(/<\/?coach>/g, ' ').replace(/\b[ctp]\d+\b/g, '').replace(/\{T\}/g, 'tap').replace(/[{}*_#]/g, ' ');
 }
 
+// Browser voices, for when no voice service is reachable. (Careful: Chrome's
+// "Google US English" is a woman's voice.)
+const MALE_VOICES = /\b(daniel|alex|aaron|fred|tom|arthur|rishi|oliver|evan|nathan|reed|rocko|grandpa|google uk english male|microsoft (david|guy|mark|christopher|eric|roger|steffan|andrew|brian))\b/i;
+const FEMALE_VOICES = /\b(samantha|karen|victoria|moira|tessa|ava|allison|susan|zoe|fiona|serena|flo|google us english|google uk english female|microsoft (zira|aria|jenny|michelle|ana|emma|ava))\b/i;
+
 function browserSay(text, role) {
   return new Promise((resolve) => {
     if (!window.speechSynthesis) return resolve();
     const u = new SpeechSynthesisUtterance(cleanForBrowser(text));
     const voices = speechSynthesis.getVoices().filter((v) => v.lang.startsWith('en'));
-    const male = voices.find((v) => /daniel|alex|aaron|fred|male|google us english/i.test(v.name));
-    const female = voices.find((v) => /samantha|karen|victoria|female|google uk english female/i.test(v.name));
-    u.voice = (role === 'coach' ? female || voices[1] : male) || voices[0] || null;
+    const male = voices.find((v) => /en-US/i.test(v.lang) && MALE_VOICES.test(v.name)) || voices.find((v) => MALE_VOICES.test(v.name) && !FEMALE_VOICES.test(v.name));
+    const female = voices.find((v) => /en-US/i.test(v.lang) && FEMALE_VOICES.test(v.name)) || voices.find((v) => FEMALE_VOICES.test(v.name));
+    u.voice = (role === 'coach' ? female : male) || voices[0] || null;
+    if (role !== 'coach' && !male) u.pitch = 0.8; // no man's voice installed: at least lower it
     u.onend = resolve;
     u.onerror = resolve;
     speechSynthesis.speak(u);
@@ -582,7 +594,12 @@ async function playNext() {
       });
       URL.revokeObjectURL(url);
     } else {
-      if (url?.error) console.warn('Voice service failed, using the browser voice:', url.error.message);
+      if (url?.error) {
+        console.warn('Voice service failed, using the browser voice:', url.error.message);
+        voiceNotice(`Couldn't reach the voice service (${url.error.message}), so this is your browser's built-in voice for now.`);
+      } else if (!voiceInfo?.speak) {
+        voiceNotice("No voice service is connected (ElevenLabs or Deepgram), so this is your browser's built-in voice. Run npm run check-voice to see why.");
+      }
       await browserSay(item.text, item.role);
     }
   } finally {
@@ -591,6 +608,14 @@ async function playNext() {
     setStatus('');
     playNext();
   }
+}
+
+// Say once per page load why voice sounds robotic, instead of failing quietly.
+let voiceNoticed = false;
+function voiceNotice(text) {
+  if (voiceNoticed || !view) return;
+  voiceNoticed = true;
+  note(text);
 }
 
 function stopSpeaking() {
@@ -727,8 +752,7 @@ function setupListening() {
           this.active = false;
           handsFree = false;
           renderVoiceControls();
-          view?.transcript.push({ role: 'system', text: `Microphone blocked: ${e.message}` });
-          return renderTranscript();
+          return note(`Microphone blocked: ${e.message}`);
         }
         const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t));
         recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
@@ -749,8 +773,7 @@ function setupListening() {
             heard(data.text, mode);
           } catch (e) {
             setStatus('');
-            view.transcript.push({ role: 'system', text: `Voice input failed: ${e.message}` });
-            renderTranscript();
+            note(`Voice input failed: ${e.message}`);
           }
         };
         recorder.start();

@@ -52,4 +52,16 @@ if (!st.speak?.startsWith('elevenlabs')) {
     ok = false;
   }
 }
+if (!ok && !process.env.DEEPGRAM_API_KEY && !process.env.ELEVENLABS_API_KEY) {
+  // On a Sprite: show what the gateway offers, to spot naming or access problems.
+  const { gatewayList, summarize } = await import('../src/gateway.js');
+  try {
+    const items = summarize(await gatewayList());
+    console.log('\nConnectors this Sprite can see:');
+    if (!items.length) console.log('   (none — check each connector\'s Access Configuration lets this Sprite in, e.g. Name Prefix "mtg-")');
+    for (const i of items) console.log(`   ${i.connected ? '✓ connected  ' : '· not set up '} ${i.name}  ${i.url}`);
+  } catch (e) {
+    console.log(`\nCouldn't read the Sprites gateway list (${e.message}). If you're not on a Sprite, add the keys to .env instead.`);
+  }
+}
 process.exit(ok ? 0 : 1);

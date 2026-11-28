@@ -18,17 +18,32 @@ async function fetchList() {
   }
 }
 
+const norm = (x) => String(x).toLowerCase().replace(/[^a-z0-9]/g, '');
+const NAME_FIELDS = ['provider', 'provider_id', 'provider_name', 'name', 'slug', 'id', 'type', 'service'];
+
+function nodeName(node) {
+  for (const k of NAME_FIELDS) if (typeof node[k] === 'string') return node[k];
+  return '';
+}
+
+// Find the gateway URL for a provider, tolerating naming differences
+// ("elevenlabs", "eleven-labs", "ElevenLabs"...).
 export function findBase(json, provider) {
-  // The list format may evolve, so search the whole response for an entry
-  // that looks like this provider and has a gateway_base_url.
+  const want = norm(provider);
   let found = null;
   const walk = (node) => {
     if (found || !node || typeof node !== 'object') return;
     if (Array.isArray(node)) return node.forEach(walk);
     const url = node.gateway_base_url || node.gatewayBaseUrl;
     if (typeof url === 'string') {
-      const label = JSON.stringify(node).toLowerCase();
-      if (url.toLowerCase().includes(`/${provider}/`) || new RegExp(`"(provider|name|id|slug|type)":"${provider}`).test(label)) {
+      let segs = [];
+      try {
+        segs = new URL(url).pathname.split('/').map(norm);
+      } catch {
+        segs = url.split('/').map(norm);
+      }
+      const names = NAME_FIELDS.map((k) => node[k]).filter((v) => typeof v === 'string').map(norm);
+      if (segs.includes(want) || names.some((n) => n === want || n.startsWith(want))) {
         found = url;
         return;
       }
@@ -37,6 +52,32 @@ export function findBase(json, provider) {
   };
   walk(json);
   return found;
+}
+
+// What this Sprite can see in the gateway: connected providers and ones
+// that exist but aren't set up. For diagnostics (no secrets in the list).
+export function summarize(json) {
+  const out = [];
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) return node.forEach(walk);
+    const url = node.gateway_base_url || node.gatewayBaseUrl;
+    if (typeof url === 'string' || typeof node.setup_url === 'string') {
+      out.push({ name: nodeName(node) || '?', connected: typeof url === 'string', url: url || node.setup_url });
+      return;
+    }
+    Object.values(node).forEach(walk);
+  };
+  walk(json);
+  return out;
+}
+
+export async function gatewayList() {
+  listPromise ||= fetchList().catch((e) => {
+    listPromise = null;
+    throw e;
+  });
+  return (await listPromise).json;
 }
 
 export async function discover(provider) {
