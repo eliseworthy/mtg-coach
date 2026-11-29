@@ -15,6 +15,7 @@
 @font-face { font-family: 'Noto Sans Runic'; src: url('/fonts/noto-sans-runic.woff2') format('woff2'); font-display: swap; }
 
 :root {
+  color-scheme: dark; /* native popups (card suggestions, selects) in light-on-dark */
   --space: #0b0a22;
   --space-2: #15123a;
   --cyan: #5ff3ff;

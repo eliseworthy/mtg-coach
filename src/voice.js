@@ -121,7 +121,8 @@ function makeProvider({ name, keyEnv, baseEnv, directBase, authHeader }) {
     async resolve() {
       if (resolved) return resolved;
       const key = process.env[keyEnv];
-      if (process.env[baseEnv]) resolved = { base: process.env[baseEnv].replace(/\/$/, ''), headers: {}, via: 'connector' };
+      // A connector's gateway URL, e.g. a Sprites custom connector for ElevenLabs.
+      if (process.env[baseEnv]) resolved = { base: process.env[baseEnv].trim().replace(/\/+$/, '').replace(/\/v1$/, ''), headers: {}, via: 'connector' };
       else if (key) resolved = { base: directBase, headers: authHeader(key), via: 'API key' };
       else {
         if (failed && Date.now() - failed < 60_000) return null; // don't re-probe every request
@@ -156,7 +157,9 @@ export function makeVoice({ cacheDir = dataPath('tts') } = {}) {
   // Set once ElevenLabs refuses to speak (Fly's connector does), so we stop
   // asking and use Deepgram.
   let elevenMute = null;
-  const elevenSpeaks = async () => !elevenMute && !!(await eleven.resolve());
+  let elevenMuteUntil = 0;
+  const elevenMuted = () => !!elevenMute && Date.now() < elevenMuteUntil;
+  const elevenSpeaks = async () => !elevenMuted() && !!(await eleven.resolve());
 
   async function call(provider, path, init = {}, timeout = 30_000) {
     const p = await provider.resolve();
@@ -243,8 +246,8 @@ export function makeVoice({ cacheDir = dataPath('tts') } = {}) {
         }
       }
       return {
-        speak: e && !elevenMute ? `elevenlabs (${e.via})` : d ? `deepgram (${d.via})` : null,
-        elevenMute,
+        speak: e && !elevenMuted() ? `elevenlabs (${e.via})` : d ? `deepgram (${d.via})` : null,
+        elevenMute: elevenMuted() ? elevenMute : null,
         listen: d ? `deepgram (${d.via})` : null,
         voices: voices.map(({ labels, ...v }) => v),
         defaultVoice: castVoice(voices, 'riker')?.id || null,
@@ -276,10 +279,14 @@ export function makeVoice({ cacheDir = dataPath('tts') } = {}) {
         try {
           return await speakEleven(clean, { voiceId, persona, role });
         } catch (e) {
-          // Fly's ElevenLabs connector answers 403 "endpoint is not supported".
-          if (/\b403\b/.test(e.message) && /not supported|not allowed|forbidden/i.test(e.message)) {
+          // Refused or no key: stop asking. Fly's own ElevenLabs connector never
+          // allows speech (403 "not supported"); a key problem (401) gets
+          // retried in 5 minutes, in case it's fixed in the dashboard meanwhile.
+          const code = Number(e.message.match(/returned (\d{3})/)?.[1]);
+          if (code === 401 || code === 403) {
             elevenMute = e.message;
-            console.log(`ElevenLabs can't speak here (${e.message.slice(0, 120)}). Using Deepgram voices.`);
+            elevenMuteUntil = /not supported/i.test(e.message) ? Infinity : Date.now() + 5 * 60_000;
+            console.log(`ElevenLabs can't speak right now (${e.message.slice(0, 160)}). Using Deepgram voices.`);
           }
           if (!hasDeepgram) throw e;
         }

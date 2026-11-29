@@ -1,47 +1,71 @@
 # Commander Commander Commander
 
-*Commander (his rank) · Commander (the Magic format) · commander (the one calling the shots): a commander for your Commander games, holding the rank of Commander.*
+*A commander for your games of Commander, holding the rank of Commander.*
 
-**A Commander sparring partner that plays your real decks, coaches you as you go, and remembers how you play from one game to the next. It runs on its own Fly.io Sprite.**
+**A Magic: The Gathering sparring partner that plays one of your real Commander decks against you, talks across the table, coaches you as you go, and remembers how you play from one game to the next. It lives on its own Fly.io Sprite.**
 
-Hand the agent one of your Commander decks. Shuffle up another one in paper. You call out your plays, and the agent plays its deck: it shuffles, draws, keeps its hand hidden, pays its mana, attacks, and asks you how you block. When you ask, or when you make a real mistake, a coach voice explains the better line. Over time it builds notes on your habits ("taps out on their own turn while holding instants"), and it checks whether you're getting better.
+You play a deck in paper. Commander William T. Riker plays another one on screen: he shuffles, draws, keeps his hand hidden, pays his mana, attacks, and asks how you'd like to block. You call out your plays out loud, and he answers out loud. A coach with a different voice flags your mistakes, answers "what should I do here?", and can see your hand when you share it. Riker never can. When the game ends, Riker writes notes on your habits ("taps out on your own turn while holding instants"), and the next game he plays and coaches with them.
 
-Built for [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/).
+Built during [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/).
 
 ---
+
+## What you can do
+
+- **Play a real deck against it.** Paste any decklist (Moxfield, MTGA, MTGO or Archidekt text). The agent plays it with real rules tracking, and every card it plays appears in a holo viewer with its art.
+- **Talk instead of typing.** Click the mic, hold **Space**, or turn on **Hands-free**, and it listens again as soon as Riker finishes talking. Speech recognition is primed with the card names in your game, so "Talrand, Sky Summoner" doesn't come out as "tall Rand".
+- **Get coached privately.** Add the cards in your hand to the hand panel, then ask the coach. The coach sees your hand. Your opponent's instructions never include it.
+- **Choose how much coaching you want:** off, only when you ask, light (big mistakes only) or heavy (a review after every turn).
+- **Choose who you're playing:**
+  - **Commander Riker**: poker face, calculated risks, the occasional trombone story.
+  - **Riker & his Imzadi**: you're Deanna Troi. Expect light, PG flirting with your counselor.
+  - **Your weird uncle**: playing since 1993, calls every mana creature "a dork", and almost tells the laundromat story.
+  - **Friendly game-store regular** or **Focused grinder**.
+- **See what it remembers.** "What the coach remembers" shows your record, recent games and every note it has taken on your play.
 
 ## How it works
 
 ```
- You + your paper deck                      Fly.io Sprite "mtg-coach"  (persistent Linux VM)
- ┌─────────────────────┐   HTTPS :8080   ┌──────────────────────────────────────────────────┐
- │ Browser / phone     │ ──────────────▶ │ server.js           Node, zero dependencies      │
- │  chat + board view  │ ◀────────────── │  ├─ agent.js        Claude tool-use loop ────────┼──▶ Sprites gateway ──▶ Anthropic connector ──▶ Claude
- │  voice input (mic)  │                 │  ├─ tools.js        25 tools: cast, attack, …    │      (no API key on the Sprite)
- └─────────────────────┘                 │  ├─ game.js         engine for the agent's cards │
-                                         │  ├─ cards.js        Oracle text cache ───────────┼──▶ api.scryfall.com
-                                         │  ├─ rules.js        Comprehensive Rules search   │
-                                         │  └─ profile.js      coach's memory of you        │
-                                         │                                                  │
-                                         │  data/  games/*.json  profile.json  cards.json   │  ← survives sleep
-                                         └──────────────────────────────────────────────────┘
+ You + your paper deck                     Fly.io Sprite "mtg-coach" (a persistent Linux VM)
+ ┌──────────────────────┐  HTTPS   ┌─────────────────────────────────────────────────────┐
+ │ Browser (laptop or   │ ───────▶ │ server.js       Node, zero dependencies             │
+ │ phone at the table)  │ ◀─────── │ ├ agent.js      Riker: Claude + 27 game tools ──────┼─▶ Sprites gateway ─▶ Anthropic connector ─▶ Claude
+ │  chat, board, cards  │          │ ├ coach.js      the private coach ──────────────────┼─▶      ″          ─▶ Anthropic connector
+ │  mic + speakers      │          │ ├ voice.js      speech in and out ──────────────────┼─▶      ″          ─▶ Deepgram connector (Nova-3, Aura-2)
+ └──────────────────────┘          │ ├ game.js       engine for the agent's cards        │
+                                   │ ├ cards.js      card text + images ─────────────────┼─▶ Scryfall
+                                   │ ├ rules.js      Comprehensive Rules search          │
+                                   │ └ profile.js    the coach's notes on you            │
+                                   │                                                     │
+                                   │ data/  games/  profile.json  cards.json  tts/       │ ← survives sleep
+                                   └─────────────────────────────────────────────────────┘
 ```
 
-**Design choices**
+**Claude decides and talks. The Sprite keeps score, enforces the rules and remembers.**
 
-- **Paper on your side, digital on the agent's side.** Writing a full Commander rules engine takes years (look at Forge or XMage). This project doesn't try. You play your real cards and narrate. The agent's deck lives in a small engine (`game.js`) that it controls through tools. Claude acts as the rules judge, and you can correct it in chat.
-- **The engine is the source of truth.** Claude can't draw, play or move a card without calling a tool. That keeps it from forgetting its own hand, casting spells it can't afford, or attacking with a summoning-sick creature. Mistakes come back to it as tool errors, and it corrects itself.
-- **Coaching is fair.** The coach only uses public information plus whatever you tell it about your hand. It never uses its own hidden cards to advise you. Coach notes appear in a separate, styled voice.
-- **Why Sprites.** The Sprite is a persistent computer, so the coach's notebook (`data/profile.json`) and every game log stay on disk across sleep and grow with each game. A stateless chatbot can't notice that you've misplayed the same way three games in a row.
-- **Connector.** Every Claude call goes through the Sprites **Anthropic connector**. The Sprite calls `https://api.sprites.dev/v1/gateway/anthropic/<connection>/v1/messages` with no auth header, and the gateway adds the key. The app finds the connector by itself from `/v1/gateway/list`.
+- **The engine is the source of truth.** Claude can't draw, play or move a card except through a tool (`play_land`, `cast_spell`, `attack`, `reveal_until`, …). The engine rejects anything illegal, like a second land drop, a spell it can't pay for, or an attack with a summoning-sick creature, and Claude reads the error and corrects itself. It can't cheat or lose track of its hand.
+- **Paper on your side, digital on its side.** A full Commander rules engine takes years (see Forge or XMage), so this project doesn't try to build one. You narrate your side, the agent records it, and you can correct it in chat like you would a friend.
+- **Hidden information stays hidden.** Riker's instructions never include your hand, and the coach never uses Riker's hidden cards. Each gets its own view of the game.
+- **Each character has a voice.** On the Sprite, Deepgram Aura-2 does the speaking: Zeus for Riker, Atlas for the uncle, Harmonia for the coach. Run locally with an ElevenLabs key and it uses ElevenLabs instead.
+
+## Why a Sprite
+
+- **It remembers you.** The coach's notebook (`data/profile.json`) and every game sit on the Sprite's disk and grow game after game. A stateless chatbot can't notice that you've made the same misplay three games in a row.
+- **Nothing gets lost.** The game is saved after every message, so you can close the laptop mid-game and pick it up tomorrow. The Sprite sleeps when nobody's playing and wakes up with everything where you left it.
+- **No API keys on the machine.** Both AI services go through **Sprites connectors**:
+  - **Anthropic:** every Claude call, for both Riker and the coach.
+  - **Deepgram:** listening (`/v1/listen`, Nova-3 with card-name keyterms) and speaking (`/v1/speak`, Aura-2).
+
+  The Sprite calls `https://api.sprites.dev/v1/gateway/<provider>/<connection>/…` with no auth header, and the gateway adds the key. The app finds both connectors by itself from `/v1/gateway/list`.
+- **A passcode keeps strangers off your credits.** Set `APP_PASSCODE` and the API refuses anyone without it.
 
 ---
 
-## Run it on a Sprite (about 30 minutes)
+## Run it on a Sprite
 
-You need a Fly.io account and an Anthropic API key.
+You need a Fly.io account, an Anthropic API key, and (for voice) a Deepgram API key.
 
-**1. Install the Sprites CLI and create the Sprite** (on your Mac)
+**1. Create the Sprite** (on your computer)
 
 ```bash
 curl -fsSL https://sprites.dev/install.sh | sh
@@ -50,117 +74,90 @@ sprite create mtg-coach
 sprite use mtg-coach
 ```
 
-**2. Add the Anthropic connector** (Fly.io dashboard)
+**2. Add the connectors** (Fly.io dashboard → your org → **Connectors**)
 
-Go to your org, then **Connectors → Add connection → Anthropic**, and paste your API key there. This is the only place the key ever goes. Then, in the connector's **Access Configuration**, set **Name Prefix** to `mtg-` so the `mtg-coach` Sprite can use it. Connectors deny every Sprite by default.
+- **Anthropic:** add a connection and paste your API key.
+- **Deepgram:** add a connection and paste a project key from console.deepgram.com.
 
-**3. Push this code to GitHub** (you need the link for the submission anyway)
+On each one, open **Access Configuration** and set **Name Prefix** to `mtg-`. Connectors refuse every Sprite until you do.
 
-```bash
-cd mtg-coach
-git init && git add . && git commit -m "Commander Commander Commander starter"
-gh repo create mtg-coach --public --source=. --push
-```
-
-**4. Clone it on the Sprite and check everything**
+**3. Clone and check** (inside the Sprite)
 
 ```bash
-sprite console                     # now you're inside the Sprite
+sprite console
 git clone https://github.com/<you>/mtg-coach && cd mtg-coach
-node --version                     # needs 18+
-npm test                           # offline tests, mock model
-npm run check-llm                  # real call through the connector → "Ready to shuffle up."
+npm test              # offline tests with a mock model
+npm run check-llm     # a real Claude call through the connector
+npm run check-voice   # Deepgram speaks a line, then transcribes it
 ```
 
-If `check-llm` fails, it prints a hint. You can also run `curl -s https://api.sprites.dev/v1/gateway/list` to see what the Sprite can reach. If the connector's base URL already ends in `/v1`, put `ANTHROPIC_MESSAGES_PATH=/messages` in `.env`.
+If a check fails, it prints what it can see on the gateway. A missing Name Prefix is the usual cause.
 
-**5. (Recommended) Turn on rules lookups**
-
-Get the current Comprehensive Rules `.txt` link from <https://magic.wizards.com/en/rules>, then run:
+**4. (Optional) Turn on rules lookups.** Copy the Comprehensive Rules `.txt` link from <https://magic.wizards.com/en/rules>, then:
 
 ```bash
 npm run fetch-rules -- "<that url>"
 ```
 
-**6. Set a passcode, then run the app as a Service** (still inside the Sprite)
+**5. Set a passcode and run it as a Service** (still inside the Sprite)
 
 ```bash
-cp .env.example .env
 echo "APP_PASSCODE=pick-something" >> .env
 sprite-env services create mtg-coach --cmd node --args "$PWD/server.js"
 ```
 
-A Service restarts by itself whenever the Sprite wakes up. Run `sprite-env services --help` to see how to restart or remove it after you change code.
+A Service starts again whenever the Sprite wakes. After pulling new code, run `sprite-env services restart mtg-coach`.
 
-**7. Open it** (back on your Mac)
+**6. Open it** (back on your computer)
 
 ```bash
-sprite info                               # shows the Sprite's URL
-sprite config update --url-auth public    # so your browser can open it; the passcode protects it
-sprite checkpoint create --comment "first working version"
+sprite info                               # shows the URL
+sprite config update --url-auth public    # lets a browser open it; the passcode still protects it
+sprite checkpoint create --comment "working"
 ```
+
+### Playing tips
+
+- **Say what you do, in table talk:** "Island, cast Arcane Signet", "I attack Riker with Talrand", "no blocks". Then say "go" or press **Pass the turn**.
+- **Ask questions:** **Coach me** asks the coach about your options (with your hand, if you've entered it). **Why that play?** asks Riker to explain his last move.
+- **Correct it when it's wrong:** "that creature is summoning sick". It fixes the board and carries on.
+- **Bring your decks:** in Moxfield, choose **Export → Copy plain text** and paste it in. Decks are saved for next time unless you untick the box.
 
 ### Developing
 
-- **On the Sprite:** Claude Code comes preinstalled. Run `sprite console`, `cd mtg-coach`, then `claude`. `CLAUDE.md` gives it the context.
-- **Locally:** `ANTHROPIC_API_KEY=sk-ant-… npm start`, then open <http://localhost:8080>
-- **Offline:** `MOCK_LLM=1 npm start` uses a scripted fake model, which is handy for UI work.
-- **Tests:** `npm test`
-
-### Getting decks in
-
-In Moxfield, open a deck and choose **Export → Copy plain text** (the MTGA or MTGO formats work too), then paste it into the setup screen. The app finds the commander from a `Commander` section, a `*CMDR*` marker, or an MTGO-style sideboard. Otherwise, type it in the commander box. Tick **Save these decks** to reuse them later.
-
----
-
-## Weekend plan (deadline: Sun Nov 29, 11:59pm PST)
-
-| When | Goal | Done when |
-|---|---|---|
-| **Fri night** | Steps 1–7 above. Play 3–4 turns with a real deck. | You've listed every place it got confused. |
-| **Sat morning** | Fix the top failure modes in the prompt (`src/prompts.js`) and tools. Likely issues: forgetting to record your plays, mana math, bad attacks. | It plays 5 turns without you correcting it more than once or twice. |
-| **Sat afternoon** | Play a full game through `end_game`, then start a second game. | In game 2 the coach mentions a note from game 1. **This is the demo's best moment.** |
-| **Sat evening** | Pick **one** stretch goal (see below). | It works in the UI. |
-| **Sun morning** | Polish this README. Record a 60–90s demo: setup → a couple of turns → a coach note → the "What it knows about you" panel. | Video exported. |
-| **Sun afternoon** | Post the demo on X, Bluesky, LinkedIn or Reddit, tagging **@flydotio**. Submit the form with the code link, the demo link and the description below. | Submitted, with time to spare before midnight. |
-
-**Stretch goals** (each one uses another partner connector):
-
-- **Pinecone:** move `rules.js` to vector search over the Comprehensive Rules and card rulings.
-- **Voice:** use Deepgram (speech-to-text) and ElevenLabs (a voice for the agent), so it talks back across the table.
-- **Apify:** import a deck straight from a Moxfield URL.
-- **Weird Uncle Award bait:** the "weird uncle" personality is already in `src/prompts.js`. Lean into it.
-
-**Submission description (draft):**
-> Commander Commander Commander is a personal Magic: The Gathering sparring partner that runs on a Fly.io Sprite. It plays one of your real Commander decks against you while you play another in paper, coaches you as you go, and keeps a notebook of your habits on the Sprite's disk, so it gets to know your play across games. Claude calls go through the Sprites Anthropic connector.
-
----
+- **Locally:** put `ANTHROPIC_API_KEY` (plus `DEEPGRAM_API_KEY` and optionally `ELEVENLABS_API_KEY`) in `.env`, run `npm start`, and open <http://localhost:8080>.
+- **Without spending tokens:** `MOCK_LLM=1 npm start` uses a scripted fake model.
+- **Tests:** `npm test` (offline, no network).
+- **Recasting voices:** set `DEEPGRAM_VOICE_OPPONENT` / `DEEPGRAM_VOICE_COACH` (any `aura-2-*-en` voice), or `VOICE_OPPONENT_ID` / `VOICE_COACH_ID` for ElevenLabs.
 
 ## Known limits
 
-- Claude acts as the rules judge, so it will sometimes be wrong. Correct it in chat ("that creature is summoning sick").
-- It's 1v1 only.
-- It only knows about your side of the table from what you tell it. Narrate as you play.
-- The UI shows card text, not images.
+- Claude acts as the rules judge for the interactions between your cards and its cards, so it will sometimes be wrong. Correct it in chat.
+- 1v1 only.
+- It only knows your side of the table from what you tell it. Narrate as you play.
+- Fly's ElevenLabs connector is for ElevenLabs voice agents and doesn't allow text-to-speech, so ElevenLabs voices only work locally with your own key.
 
 ## Project layout
 
 ```
-server.js          HTTP server + API (port 8080)
-src/agent.js       Claude tool-use loop, history trimming, coach/opponent split
-src/prompts.js     system prompt, personalities, coaching levels
-src/tools.js       tool schemas + dispatch
-src/game.js        engine: agent zones, turns, mana sources, combat checks, snapshots
-src/deck.js        decklist parser (Moxfield / MTGA / MTGO / Archidekt)
-src/cards.js       Scryfall lookup + disk cache
-src/rules.js       Comprehensive Rules keyword search
-src/profile.js     long-term memory of the player
-src/llm.js         Anthropic Messages API via the Sprites connector
-src/mock-llm.js    scripted model for offline testing
-public/            UI (vanilla HTML/CSS/JS)
-data/              everything persistent (gitignored)
+server.js            HTTP server + API, background agent runs, passcode
+src/agent.js         Riker: Claude tool-use loop, history trimming, coach/opponent split
+src/coach.js         the private coach (sees your hand, never Riker's)
+src/prompts.js       rules prompt, personalities, coaching levels
+src/tools.js         tool schemas + dispatch
+src/game.js          engine: zones, turns, mana, combat checks, per-viewer snapshots
+src/voice.js         Deepgram listening + speaking, ElevenLabs, voice casting
+src/gateway.js       finds connectors on the Sprites gateway
+src/llm.js           Anthropic Messages API (connector, or a key locally)
+src/deck.js          decklist parser
+src/cards.js         Scryfall lookup + disk cache
+src/rules.js         Comprehensive Rules search
+src/profile.js       long-term memory of the player
+scripts/             check-llm, check-voice, fetch-rules
+public/              UI (vanilla HTML/CSS/JS, bundled OFL fonts)
+data/                everything persistent (gitignored)
 ```
 
 ---
 
-Card data comes from [Scryfall](https://scryfall.com). This is an unofficial fan project. Magic: The Gathering is © Wizards of the Coast, and this project is not produced by or endorsed by Wizards.
+Card data and images come from [Scryfall](https://scryfall.com). This is an unofficial fan project. Magic: The Gathering is © Wizards of the Coast. Star Trek and Commander Riker are © Paramount; the Riker personality is an affectionate homage. Neither company produced or endorsed this project. Fonts: Oxanium, Exo 2 and Noto Sans Runic, under the SIL Open Font License.

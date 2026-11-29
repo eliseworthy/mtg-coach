@@ -642,6 +642,47 @@ await test("on a Sprite: ElevenLabs' connector refuses speech, so Deepgram voice
   ),
 );
 
+await test('ElevenLabs through a custom connector URL (even one ending in /v1) speaks with no key', () =>
+  withEnv({ ELEVENLABS_API_KEY: undefined, DEEPGRAM_API_KEY: undefined, DEEPGRAM_BASE_URL: undefined, ELEVENLABS_BASE_URL: 'https://api.sprites.dev/v1/gateway/custom_api/conn_x/v1/' }, () =>
+    withFetch(
+      (url) => {
+        if (url.endsWith('/v1/voices')) return new Response(JSON.stringify({ voices: [{ voice_id: 'br', name: 'Brian', labels: { gender: 'male', accent: 'american' } }] }));
+        if (url.includes('/v1/text-to-speech/')) return new Response(Buffer.from('ELMP3'));
+        return new Response('nope', { status: 404 });
+      },
+      async (calls) => {
+        const voice = makeVoice({ cacheDir: path.join(tmp, 'tts5') });
+        assert.equal((await voice.speak('Make it so.', { persona: 'riker', role: 'opponent' })).toString(), 'ELMP3');
+        const tts = calls.find((c) => c.url.includes('/text-to-speech/'));
+        assert.match(tts.url, /^https:\/\/api\.sprites\.dev\/v1\/gateway\/custom_api\/conn_x\/v1\/text-to-speech\/br\?/);
+        assert.equal(tts.opts.headers['xi-api-key'], undefined, 'the gateway adds the key');
+      },
+    ),
+  ),
+);
+
+await test('ElevenLabs key missing (401): Deepgram speaks, and the cast says so', () =>
+  withEnv({ ELEVENLABS_API_KEY: undefined, DEEPGRAM_API_KEY: undefined, ELEVENLABS_BASE_URL: 'https://gw/custom_api/c1', DEEPGRAM_BASE_URL: 'https://gw/deepgram/c2', DEEPGRAM_VOICE_OPPONENT: undefined, DEEPGRAM_TTS_MODEL: undefined }, () =>
+    withFetch(
+      (url) => {
+        if (url.endsWith('/custom_api/c1/v1/voices')) return new Response(JSON.stringify({ voices: [{ voice_id: 'br', name: 'Brian', labels: { gender: 'male' } }] }));
+        if (url.includes('/text-to-speech/')) return new Response('{"detail":{"message":"Neither authorization header nor xi-api-key received"}}', { status: 401 });
+        if (url.includes('/deepgram/c2/v1/speak')) return new Response(Buffer.from('DG'));
+        return new Response('nope', { status: 404 });
+      },
+      async (calls) => {
+        const voice = makeVoice({ cacheDir: path.join(tmp, 'tts6') });
+        const log = console.log;
+        console.log = () => {};
+        await voice.speak('One.', { persona: 'riker' }).finally(() => (console.log = log));
+        await voice.speak('Two.', { persona: 'riker' });
+        assert.equal(calls.filter((c) => c.url.includes('/text-to-speech/')).length, 1, 'no retry on every line');
+        assert.equal((await voice.cast('riker')).provider, 'deepgram');
+      },
+    ),
+  ),
+);
+
 await test('no voice services: status says so and speak refuses', () =>
   withEnv({ DEEPGRAM_API_KEY: undefined, ELEVENLABS_API_KEY: undefined, DEEPGRAM_BASE_URL: undefined, ELEVENLABS_BASE_URL: undefined }, () =>
     withFetch(

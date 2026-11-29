@@ -521,7 +521,28 @@ let spokenGame = null;
 let startingNewGame = false;
 const queue = [];
 let playing = false;
-let currentAudio = null;
+// One audio element for every line. Safari and phones only play sound that
+// starts from a tap, so the first click or key press anywhere plays a silent
+// clip on this element, and after that it can play lines by itself.
+const player = new Audio();
+const SILENT = 'data:audio/mpeg;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAAAAAAAAAAA//NwwAAAAAAAAAAAAEluZm8AAAAPAAAABgAAAykAWlpaWlpaWlpaWlpaWlpaWnt7e3t7e3t7e3t7e3t7e3t7nJycnJycnJycnJycnJycnL29vb29vb29vb29vb29vb293t7e3t7e3t7e3t7e3t7e3t7/////////////////////AAAAAExhdmM2MC4zMQAAAAAAAAAAAAAAACQCowAAAAAAAAMpso+sIAAAAAAAAAAAAAAAAAD/80DEAAAAA0gAAAAATEFNRTMuMTAwVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQsRbAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQMSkAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NCxKMAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NAxKQAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/80LEowAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=';
+let audioUnlocked = false;
+let blockedLines = []; // lines the browser refused to play, replayed after a click
+let finishLine = null; // ends the line that's playing (stopSpeaking)
+function unlockAudio() {
+  if (audioUnlocked || playing || !player.paused) return;
+  player.onended = player.onerror = null;
+  player.src = SILENT;
+  player.play().then(() => {
+    audioUnlocked = true;
+    if (blockedLines.length && voiceOn) {
+      queue.unshift(...blockedLines);
+      blockedLines = [];
+      playNext();
+    }
+  }).catch(() => {});
+}
+for (const type of ['pointerdown', 'keydown', 'touchend']) addEventListener(type, unlockAudio, { capture: true });
 
 async function loadVoice() {
   if (voiceInfo) return voiceInfo;
@@ -585,14 +606,21 @@ async function playNext() {
   try {
     const url = item.audio ? await item.audio : null;
     if (url && typeof url === 'string') {
-      currentAudio = new Audio(url);
-      await new Promise((resolve) => {
-        currentAudio.onended = resolve;
-        currentAudio.onerror = resolve;
-        currentAudio.onpause = resolve;
-        currentAudio.play().catch(resolve);
+      const blocked = await new Promise((resolve) => {
+        finishLine = () => resolve(false);
+        player.onended = () => resolve(false);
+        player.onerror = () => resolve(false);
+        player.src = url;
+        player.play().then(() => (audioUnlocked = true)).catch((e) => resolve(e.name === 'NotAllowedError' ? true : (console.warn('Audio failed:', e), false)));
       });
-      URL.revokeObjectURL(url);
+      player.onended = player.onerror = null;
+      finishLine = null;
+      if (blocked) {
+        // Hold this line and the rest of the queue until the next click.
+        audioUnlocked = false;
+        blockedLines = [{ ...item, audio: Promise.resolve(url) }, ...queue.splice(0)];
+        soundNotice();
+      } else URL.revokeObjectURL(url);
     } else {
       if (url?.error) {
         console.warn('Voice service failed, using the browser voice:', url.error.message);
@@ -604,7 +632,6 @@ async function playNext() {
     }
   } finally {
     playing = false;
-    currentAudio = null;
     setStatus('');
     playNext();
   }
@@ -618,9 +645,19 @@ function voiceNotice(text) {
   note(text);
 }
 
+// The browser refused to play sound until the page is clicked.
+let soundNoticed = false;
+function soundNotice() {
+  if (soundNoticed || !view) return;
+  soundNoticed = true;
+  note('Your browser is holding back sound until you click on the page. Click anywhere and the voices will start.');
+}
+
 function stopSpeaking() {
   queue.length = 0;
-  currentAudio?.pause();
+  blockedLines = [];
+  if (!player.paused) player.pause();
+  finishLine?.();
   window.speechSynthesis?.cancel();
 }
 
