@@ -223,7 +223,14 @@ const server = http.createServer(async (req, res) => {
       if (key === 'POST /api/listen') {
         const audio = await readRaw(req, 15_000_000);
         if (!audio.length) return send(res, 400, { error: 'No audio received.' });
-        const text = await voice.listen(audio, req.headers['content-type'], keytermsFor(current));
+        let text = '';
+        try {
+          text = await voice.listen(audio, req.headers['content-type'], keytermsFor(current));
+        } catch (e) {
+          // A blip of noise can't be decoded: that's "heard nothing", not an error.
+          if (!/returned 400/.test(e.message) || !/corrupt|unsupported|no audio/i.test(e.message)) throw e;
+          console.log(`[voice] unreadable clip (${audio.length} bytes, ${req.headers['content-type']}), ignored`);
+        }
         console.log(`[voice] heard: ${text || '(nothing)'}`);
         return send(res, 200, { text });
       }

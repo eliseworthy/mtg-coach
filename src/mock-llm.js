@@ -48,6 +48,7 @@ export function createMockLLM(getGame) {
         if (step === 2) return toolReply('end_my_turn', {});
         return textReply('Land, go. <coach>Nice — you used all your mana last turn.</coach> Your turn.');
       }
+      if (/\battack/i.test(said)) return textReply('I take it on the chin. Anything else before you pass?');
       const play = said.match(/I (?:play|cast) ([^.,!]+)/i);
       if (play && step === 0) return toolReply('player_permanent', { action: 'add', name: play[1].trim() });
       if (/coach/i.test(said)) return textReply('<coach>Think about what your opponent can do with their open mana before you commit.</coach>');

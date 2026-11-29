@@ -436,6 +436,9 @@ async function poll() {
 }
 
 async function say(text) {
+  pendingSpeech = '';
+  pendingWaits = 0;
+  sendNow = false;
   text = String(text || '').trim();
   if (!text || waiting || view?.busy) return;
   dictation.stop();
@@ -465,7 +468,7 @@ async function refresh() {
 $('#sayForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const input = $('#sayInput');
-  const text = input.value.trim();
+  const text = input.value.trim().replace(/…$/, '');
   if (!text) return;
   if (waiting || view?.busy) {
     // Keep what you typed; send it when the agent is done.
@@ -672,7 +675,10 @@ function speakNew(v) {
   const fresh = v.transcript.slice(spokenUpTo);
   spokenUpTo = v.transcript.length;
   const agentLines = fresh.filter((m) => m.role === 'opponent' || m.role === 'coach');
-  if (agentLines.length) quietUntilNextLine = false; // the agent said something: listen again after
+  if (agentLines.length) {
+    quietUntilNextLine = false; // the agent said something: listen again after
+    idleSince = Date.now();
+  }
   if (voiceOn) for (const m of agentLines) enqueue(m.text, m.role);
   if (!playing && !queue.length) maybeListen();
 }
@@ -684,7 +690,9 @@ let quietUntilNextLine = false; // after a silent hands-free attempt, wait for t
 function setStatus(state) {
   const el = $('#voiceStatus');
   const text = {
-    listening: handsFree ? 'Listening… pause when you’re done' : 'Listening… pause or click the mic to send',
+    listening: !handsFree ? 'Listening… pause or click the mic to send'
+      : gatheringTurn() ? 'Listening… take your time. Say “go” or “your turn” when you’re done, or press Enter'
+      : 'Listening… pause when you’re done',
     ptt: 'Listening… let go of Space to send',
     transcribing: 'Got it, transcribing…',
     speaking: handsFree ? 'Speaking… (click the mic or hold Space to cut in)' : '',
@@ -704,23 +712,90 @@ function maybeListen() {
   listener.start('auto');
 }
 
-// What to do with what you said.
-function heard(text, mode) {
-  text = (text || '').trim();
-  if (!text) {
-    if (mode === 'auto') quietUntilNextLine = true; // don't nag; wait for the next agent line
+// What to do with what you said. Hands-free follows table talk:
+//  • On your turn it gathers everything you say, across pauses of any length,
+//    and sends when you hand off ("go", "your turn", "pass", "I'm done"), ask
+//    something, or declare attackers. Enter sends it any time; so does a
+//    minute of quiet.
+//  • When your opponent has asked you something ("Blocks?"), your answer goes
+//    after a normal pause.
+// Anywhere, a sentence that trails off ("I play Forest and…") waits for the rest.
+const TRAILING = /(?:[,;:\u2014-]|\b(?:and|then|or|but|with|plus|also|so|um|uh|er|into|onto|at|to|the|a|an|my|your|target))$/i;
+const HAND_OFF = /\b(?:go|your (?:turn|go|move|play)|pass(?:ing)?(?: (?:it|the turn))?(?: (?:to|over to|back to) you)?|(?:i'?m |i am )?done|over to you|back to you|that'?s (?:it|all)|end (?:of )?(?:my )?turn|you'?re up)(?:,? (?:riker|commander|number one|will|imzadi|sir))?$/i;
+const ATTACKS = /\b(?:attack|attacking|swing|swinging)\b/i;
+const GATHER_LIMIT_MS = 60_000; // a minute of quiet sends what you've said
+const IDLE_LIMIT_MS = 180_000; // three minutes of nothing: stop listening until your opponent speaks
+let pendingSpeech = '';
+let pendingWaits = 0;
+let sendNow = false;
+let lastHeardAt = 0;
+let idleSince = Date.now();
+
+const bare = (t) => t.replace(/[\s.!…]+$/, ''); // Deepgram ends sentences with a period
+function lastWord(role) {
+  return [...(view?.transcript || [])].reverse().find((m) => m.role === role || m.role === 'user');
+}
+// Your turn, and your opponent isn't waiting on an answer from you.
+function gatheringTurn() {
+  if (!handsFree || !view || view.over || view.active !== 'human') return false;
+  const last = lastWord('opponent');
+  return !(last?.role === 'opponent' && /\?["”’)]*\s*$/.test(last.text.trim()));
+}
+
+function heard(raw, mode) {
+  raw = (raw || '').trim();
+  const input = $('#sayInput');
+  const forced = sendNow;
+  sendNow = false;
+  const gathering = mode === 'auto' && gatheringTurn() && !forced;
+  const text = pendingSpeech ? `${pendingSpeech} ${raw}`.trim() : raw;
+  const now = Date.now();
+  if (raw) lastHeardAt = idleSince = now;
+
+  if (!raw) {
+    if (pendingSpeech && gathering && now - lastHeardAt < GATHER_LIMIT_MS) return listenAgain(mode);
+    if (pendingSpeech) return sendSpeech(text); // nothing more came: send what we have
+    if (mode === 'auto') {
+      if (now - idleSince < IDLE_LIMIT_MS) return listenAgain(mode); // still thinking
+      quietUntilNextLine = true; // nobody's there: wait for your opponent's next line
+    }
     return;
   }
-  const input = $('#sayInput');
   if (mode === 'manual-fill') {
     input.value = text;
     input.focus();
     return;
   }
+  const end = bare(raw);
+  const trailsOff = TRAILING.test(bare(text));
+  const handsOff = HAND_OFF.test(end) || /\?$/.test(end) || (ATTACKS.test(raw) && !trailsOff);
+  const wait = forced ? false : gathering ? !handsOff : (mode === 'auto' || mode === 'manual') && trailsOff && pendingWaits < 2;
+  if (wait && listener.ready) {
+    if (!gathering) pendingWaits++;
+    pendingSpeech = text;
+    input.value = `${text}…`;
+    return listenAgain(mode);
+  }
+  sendSpeech(text);
+}
+
+// Start listening again once the last session has closed (it can take a moment).
+function listenAgain(mode, tries = 40) {
+  setTimeout(() => {
+    if (waiting || view?.busy || (mode === 'auto' && !handsFree)) return;
+    if (listener.active) return tries > 0 && listenAgain(mode, tries - 1);
+    listener.start(mode);
+  }, tries === 40 ? 0 : 100);
+}
+
+function sendSpeech(text) {
+  const input = $('#sayInput');
+  if (input.value.endsWith('…')) input.value = '';
   say(text);
 }
 
 // Watch the mic level and call back when you stop talking (or never start).
+let roomNoise = null;
 function watchSilence(stream, { silenceMs = 1100, giveUpMs = 8000, onDone }) {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return () => {};
@@ -731,7 +806,9 @@ function watchSilence(stream, { silenceMs = 1100, giveUpMs = 8000, onDone }) {
   const buf = new Float32Array(analyser.fftSize);
   const t0 = performance.now();
   let noise = 0.004;
+  let calibrated = false;
   let spoke = false;
+  let loudMs = 0; // a click or a cough isn't speech: it takes 150ms of sound
   let quietSince = t0;
   const timer = setInterval(() => {
     analyser.getFloatTimeDomainData(buf);
@@ -743,22 +820,51 @@ function watchSilence(stream, { silenceMs = 1100, giveUpMs = 8000, onDone }) {
       noise = Math.max(noise, rms); // room noise for the first moment
       return;
     }
+    if (!calibrated) {
+      // If you were already talking as it started, don't mistake that for room noise.
+      calibrated = true;
+      if (roomNoise !== null) noise = Math.min(noise, roomNoise * 1.5);
+    }
     if (rms > Math.max(0.012, noise * 2.5)) {
-      spoke = true;
+      loudMs += 50;
+      if (loudMs >= 150) spoke = true;
       quietSince = now;
-    } else if (spoke && now - quietSince > silenceMs) done(true);
-    else if (!spoke && now - t0 > giveUpMs) done(false);
+    } else {
+      loudMs = 0;
+      if (spoke && now - quietSince > silenceMs) done(true);
+      else if (!spoke && now - t0 > giveUpMs) done(false);
+    }
     if (now - t0 > 30000) done(spoke);
   }, 50);
   let finished = false;
   function done(spokeAtAll) {
     if (finished) return;
     finished = true;
+    if (!spokeAtAll && calibrated) roomNoise = noise; // a quiet stretch: a good noise sample
     clearInterval(timer);
     ctx.close().catch(() => {});
     onDone(spokeAtAll);
   }
   return () => done(spoke);
+}
+
+// The mic stays open between turns: opening it can take Chrome a second or
+// two, and Safari clips your first word. It closes after a quiet spell.
+let micStream = null;
+let micTimer = null;
+async function getMic() {
+  clearTimeout(micTimer);
+  if (micStream?.getAudioTracks().some((t) => t.readyState === 'live')) return micStream;
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  return micStream;
+}
+function releaseMicLater(ms = handsFree ? 5 * 60_000 : 60_000) {
+  clearTimeout(micTimer);
+  micTimer = setTimeout(() => {
+    if (listener.active) return releaseMicLater(ms);
+    micStream?.getTracks().forEach((t) => t.stop());
+    micStream = null;
+  }, ms);
 }
 
 function setupListening() {
@@ -770,6 +876,7 @@ function setupListening() {
   if (voiceInfo?.listen && canRecord) {
     // Deepgram: record, detect the pause, send the audio, get text back.
     let recorder = null;
+    let startedAt = 0;
     let stopWatch = () => {};
     let mode = null;
     let discard = false;
@@ -782,26 +889,37 @@ function setupListening() {
         this.active = true;
         mode = m;
         discard = false;
+        setStatus(mode === 'ptt' ? 'ptt' : 'listening'); // show it right away
         let stream;
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+          stream = await getMic();
         } catch (e) {
           this.active = false;
+          setStatus('');
           handsFree = false;
           renderVoiceControls();
           return note(`Microphone blocked: ${e.message}`);
+        }
+        if (discard) {
+          // Cancelled while the mic was opening.
+          this.active = false;
+          return setStatus('');
         }
         const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t));
         recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
         const chunks = [];
         recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
         recorder.onstop = async () => {
-          stream.getTracks().forEach((t) => t.stop());
+          releaseMicLater();
           stopWatch();
           this.active = false;
           if (discard) return setStatus('');
-          setStatus('transcribing');
           const blob = new Blob(chunks, { type: (recorder.mimeType || 'audio/webm').split(';')[0] });
+          if (blob.size < 2000 || performance.now() - startedAt < 600) {
+            setStatus('');
+            return heard('', mode); // too short to be speech
+          }
+          setStatus('transcribing');
           try {
             const res = await fetch('/api/listen', { method: 'POST', headers: { 'content-type': blob.type, 'x-passcode': passcode }, body: blob });
             const data = await res.json();
@@ -814,13 +932,13 @@ function setupListening() {
           }
         };
         recorder.start();
-        setStatus(mode === 'ptt' ? 'ptt' : 'listening');
+        startedAt = performance.now();
         if (mode !== 'ptt') {
           stopWatch = watchSilence(stream, {
-            silenceMs: mode === 'auto' ? 1100 : 1600,
-            giveUpMs: mode === 'auto' ? 9000 : 15000,
+            silenceMs: mode === 'auto' ? 1700 : 2200, // room to think mid-sentence
+            giveUpMs: mode === 'auto' ? 20000 : 15000,
             onDone: (spoke) => {
-              if (recorder?.state !== 'recording') return;
+              if (recorder?.state !== 'recording' || mode === 'ptt') return; // Space took over
               if (!spoke) discard = true;
               recorder.stop();
               if (!spoke) heard('', mode);
@@ -831,11 +949,20 @@ function setupListening() {
       finish() {
         if (recorder?.state === 'recording') recorder.stop();
       },
+      // Holding Space while it's already listening: keep this recording going
+      // until you let go, instead of sending at the next pause.
+      takeOver() {
+        if (recorder?.state !== 'recording') return false;
+        mode = 'ptt';
+        stopWatch();
+        setStatus('ptt');
+        return true;
+      },
       cancel() {
         if (recorder?.state === 'recording') {
           discard = true;
           recorder.stop();
-        }
+        } else if (this.active) discard = true; // still opening the mic
       },
     };
   } else if (Speech) {
@@ -882,6 +1009,12 @@ function setupListening() {
       finish() {
         if (live) rec.stop(); // keep what was said
       },
+      takeOver() {
+        if (!live) return false;
+        mode = 'ptt';
+        setStatus('ptt');
+        return true;
+      },
       cancel() {
         if (!live) return;
         live = false;
@@ -896,7 +1029,11 @@ function setupListening() {
 
   mic.classList.remove('hidden');
   mic.addEventListener('click', () => {
-    if (listener.active) return listener.finish();
+    if (listener.active) {
+      sendNow = true; // clicking the mic means "that's it, send"
+      return listener.finish();
+    }
+    if (pendingSpeech) return sendSpeech(pendingSpeech);
     quietUntilNextLine = false;
     listener.start('manual');
   });
@@ -908,8 +1045,9 @@ function setupListening() {
     if (e.code !== 'Space' || e.repeat || typing() || $('#table').classList.contains('hidden')) return;
     e.preventDefault();
     spaceDown = true;
+    if (listener.active && listener.takeOver?.()) return; // already listening: hold it open
     if (listener.active) listener.cancel();
-    listener.start('ptt');
+    listenAgain('ptt'); // starts once any closing session is done
   });
   document.addEventListener('keyup', (e) => {
     if (e.code !== 'Space' || !spaceDown) return;
@@ -950,7 +1088,10 @@ $('#handsFreeToggle').addEventListener('click', () => {
     voiceOn = true; // hands-free means it talks back
     store.set('voiceOn', '1');
   }
-  if (!handsFree) listener.cancel();
+  if (!handsFree) {
+    listener.cancel();
+    releaseMicLater(5000);
+  }
   quietUntilNextLine = false;
   renderVoiceControls();
   maybeListen();

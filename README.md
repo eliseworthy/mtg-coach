@@ -13,7 +13,7 @@ Built during [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/).
 ## What you can do
 
 - **Play a real deck against it.** Paste any decklist (Moxfield, MTGA, MTGO or Archidekt text). The agent plays it with real rules tracking, and every card it plays appears in a holo viewer with its art.
-- **Talk instead of typing.** Click the mic, hold **Space**, or turn on **Hands-free**, and it listens again as soon as Riker finishes talking. Speech recognition is primed with the card names in your game, so "Talrand, Sky Summoner" doesn't come out as "tall Rand".
+- **Talk instead of typing.** Click the mic, hold **Space**, or turn on **Hands-free**. Hands-free follows table talk: on your turn it gathers everything you say, through pauses as long as you need to tap lands and read cards, and sends when you hand off ("go", "your turn", "I'm done"), ask a question, or declare attackers. When Riker asks you something ("Blocks?"), your answer goes after a normal pause. Speech recognition is primed with the card names in your game, so "Talrand, Sky Summoner" doesn't come out as "tall Rand".
 - **Get coached privately.** Add the cards in your hand to the hand panel, then ask the coach. The coach sees your hand. Your opponent's instructions never include it.
 - **Choose how much coaching you want:** off, only when you ask, light (big mistakes only) or heavy (a review after every turn).
 - **Choose who you're playing:**
@@ -118,7 +118,7 @@ sprite checkpoint create --comment "working"
 
 ### Playing tips
 
-- **Say what you do, in table talk:** "Island, cast Arcane Signet", "I attack Riker with Talrand", "no blocks". Then say "go" or press **Pass the turn**.
+- **Say what you do, in table talk:** "Island, cast Arcane Signet", "I attack Riker with Talrand", "no blocks". Then say "go" or press **Pass the turn**. In hands-free, Enter or a mic click sends what it has gathered so far.
 - **Ask questions:** **Coach me** asks the coach about your options (with your hand, if you've entered it). **Why that play?** asks Riker to explain his last move.
 - **Correct it when it's wrong:** "that creature is summoning sick". It fixes the board and carries on.
 - **Bring your decks:** in Moxfield, choose **Export → Copy plain text** and paste it in. Decks are saved for next time unless you untick the box.
