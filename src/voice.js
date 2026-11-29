@@ -233,6 +233,18 @@ export function makeVoice({ cacheDir = dataPath('tts') } = {}) {
     });
   }
 
+  // Spaces as %20 (not +) and one `keyterm=` per card, so the query survives proxies.
+  async function transcribe(audio, contentType, keyterms = [], extra = []) {
+    const params = [['model', 'nova-3'], ['smart_format', 'true'], ['language', 'en'], ...keyterms.map((k) => ['keyterm', k]), ...extra.map((x) => ['extra', x])];
+    const qs = params.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+    const res = await call(deepgram, `/v1/listen?${qs}`, {
+      method: 'POST',
+      headers: { 'Content-Type': contentType || 'audio/webm' },
+      body: audio,
+    });
+    return res.json();
+  }
+
   return {
     async status() {
       const [e, d] = await Promise.all([eleven.resolve(), deepgram.resolve()]);
@@ -296,15 +308,14 @@ export function makeVoice({ cacheDir = dataPath('tts') } = {}) {
     },
 
     async listen(audio, contentType, keyterms = []) {
-      const qs = new URLSearchParams({ model: 'nova-3', smart_format: 'true', language: 'en' });
-      for (const k of keyterms) qs.append('keyterm', k);
-      const res = await call(deepgram, `/v1/listen?${qs}`, {
-        method: 'POST',
-        headers: { 'Content-Type': contentType || 'audio/webm' },
-        body: audio,
-      });
-      const json = await res.json();
+      const json = await transcribe(audio, contentType, keyterms);
       return json.results?.channels?.[0]?.alternatives?.[0]?.transcript?.trim() || '';
+    },
+
+    // For check-voice: send repeated `extra` values and see what Deepgram got back.
+    async probe(audio, contentType, extra) {
+      const json = await transcribe(audio, contentType, [], extra);
+      return json.metadata?.extra || {};
     },
   };
 }

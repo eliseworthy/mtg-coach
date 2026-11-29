@@ -28,6 +28,20 @@ if (!deepgramVia) {
       const heard = await voice.listen(audio, 'audio/mpeg', ['Commander']);
       console.log(`✓ Deepgram listening works: it heard "${heard}"`);
       listens = true;
+      // Do repeated settings (one per card name) reach Deepgram intact?
+      const got = await voice.probe(audio, 'audio/mpeg', ['probe_one:Talrand, Sky Summoner', 'probe_two:ok']);
+      const intact = got.probe_one === 'Talrand, Sky Summoner' && got.probe_two === 'ok';
+      console.log(intact
+        ? '✓ Card-name hints reach Deepgram intact'
+        : `✗ Card-name hints get changed on the way to Deepgram. Sent probe_one="Talrand, Sky Summoner" and probe_two="ok"; Deepgram got ${JSON.stringify(got)}`);
+      // The hints in action: the same clip transcribed without and with them.
+      const line = 'I cast Ulalek, Fused Atrocity, then Talrand, Sky Summoner, and attack with Ulamog\'s Nullifier.';
+      const clip = await voice.speak(line, { persona: 'friendly', only: 'deepgram' });
+      const plain = await voice.listen(clip, 'audio/mpeg', []);
+      const primed = await voice.listen(clip, 'audio/mpeg', ['Ulalek, Fused Atrocity', 'Talrand, Sky Summoner', "Ulamog's Nullifier"]);
+      console.log(`  said:               "${line}"`);
+      console.log(`  heard, no hints:    "${plain}"`);
+      console.log(`  heard, with hints:  "${primed}"`);
     } catch (e) {
       console.log(`✗ Deepgram listening failed: ${e.message}`);
     }
