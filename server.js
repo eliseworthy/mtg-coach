@@ -23,7 +23,8 @@ const PASSCODE = process.env.APP_PASSCODE || '';
 const PUBLIC = path.join(ROOT, 'public');
 
 const cards = new CardDB();
-const rules = new Rules();
+const { makePinecone } = await import('./src/pinecone.js');
+const rules = new Rules(undefined, { pinecone: makePinecone() });
 const profile = new Profile();
 let current = loadCurrent();
 // Games saved before card images existed: fetch the images in the background.
@@ -284,7 +285,7 @@ const server = http.createServer(async (req, res) => {
         console.log(`[${current.s.playerName} → coach] ${question || '(options?)'} | hand: ${hand.join(', ') || '(none)'}`);
         const asked = question || 'What are my best options right now? Compare the alternatives and recommend one.';
         const spokenQ = body.voice ? `${asked}\n\n(Your answer is read aloud: 3–4 short spoken sentences. Recommend one line and why, then mention the best alternative. No bullets or symbols.)` : asked;
-        inBackground('coach', () => askCoach(ctx(), spokenQ));
+        inBackground('coach', () => askCoach(ctx(), spokenQ, { rulesQuery: question }));
         return send(res, 202, { view: viewPayload() });
       }
 

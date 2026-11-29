@@ -132,7 +132,7 @@ export const TOOLS = [
 
   // --- knowledge ---
   tool('lookup_card', 'Get the exact Oracle text of any card. Use whenever you are not certain what a card does — especially cards the player mentions.', { name: str('Card name (fuzzy is OK).') }, ['name']),
-  tool('lookup_rule', 'Search the Magic Comprehensive Rules for an interaction (e.g. "commander damage", "deathtouch trample", "replacement effects").', { query: str('What to look up.') }, ['query']),
+  tool('lookup_rule', 'Search the Magic Comprehensive Rules by meaning: ask in plain words ("does ward trigger when my opponent enchants my creature?", "deathtouch and trample damage assignment") or give a rule number. Returns the matching rules with their numbers.', { query: str('The question or topic, in plain words, or a rule number.') }, ['query']),
 
   // --- coaching memory ---
   tool('save_coaching_note', "Save a lesson about the PLAYER that's worth remembering in future games: a recurring habit, a blind spot, a strength, a goal they set. Not for one-off events.", {

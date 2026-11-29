@@ -9,7 +9,9 @@
     "test": "node test/smoke.js",
     "check-llm": "node scripts/check-llm.js",
     "fetch-rules": "node scripts/fetch-rules.js",
-    "check-voice": "node scripts/check-voice.js"
+    "check-voice": "node scripts/check-voice.js",
+    "load-rules": "node scripts/load-rules.js",
+    "check-rules": "node scripts/load-rules.js --check"
   },
   "engines": {
     "node": ">=18"

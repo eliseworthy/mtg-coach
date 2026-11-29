@@ -436,13 +436,110 @@ await test('coach: a thinking-only answer is reported, not shown as advice', asy
   assert.equal(game.s.coachMessages.length, 2);
 });
 
+await test('the coach gets the rules for what you asked, and only the latest keeps them', async () => {
+  const { askCoach } = await import('../src/coach.js');
+  const game = Game.create({ agentDeck, humanDeck, playerName: 'Cooper', firstPlayer: 'human' }, cards);
+  const seen = [];
+  const llm = { mode: 'test', create: async (req) => (seen.push(JSON.stringify(req.messages)), { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Ward counters it (rule 702.21a).' }] }) };
+  const pinecone = { search: async () => [{ rule: '702.21a', text: '702.21a (Ward) Ward is a triggered ability…' }] };
+  const rules = new Rules(path.join(tmp, 'rules.txt'), { pinecone });
+  const ctx = { game, profile: new Profile(path.join(tmp, 'p-coach-rules.json')), llm, rules };
+  await askCoach(ctx, 'Can I enchant their warded creature?', { rulesQuery: 'Can I enchant their warded creature?' });
+  assert.match(seen[0], /<rules_reference>\\n702\.21a \(Ward\)/);
+  await askCoach(ctx, 'What are my best options right now?');
+  assert.doesNotMatch(seen[1], /rules_reference/, 'no lookup without a question, and the old one is dropped');
+});
+
 console.log('rules + memory');
-await test('rules search finds commander damage', () => {
+await test('rules search finds commander damage', async () => {
   const r = new Rules(path.join(tmp, 'rules.txt'));
   assert.ok(r.entries.length >= 4, `entries: ${r.entries.length}`);
-  assert.match(r.search('commander damage'), /^903\.10a/);
-  assert.match(r.search('commander tax'), /Glossary: Commander Tax/);
+  assert.match(await r.search('commander damage'), /^903\.10a/);
+  assert.match(await r.search('commander tax'), /Glossary: Commander Tax/);
 });
+await test('rules become Pinecone documents; subrules carry their topic', () => {
+  const docs = new Rules(path.join(tmp, 'rules.txt')).documents();
+  const ward = docs.find((d) => d.id === '702.21a');
+  assert.match(ward.text, /^702\.21a \(Ward\) Ward is a triggered ability/);
+  assert.equal(ward.rule, '702.21a');
+  assert.ok(!docs.some((d) => d.id === '702.21'), 'a bare title is not a document');
+  const tax = docs.find((d) => d.rule === 'Glossary: Commander Tax');
+  assert.equal(tax.id, 'glossary-commander-tax');
+  assert.ok(docs.every((d) => d.id && d.text && /^[\w.-]+$/.test(d.id)));
+});
+await test('fetch-rules picks the newest rules file on Wizards\' page', () =>
+  withFetch(
+    () => new Response('<a href="https://media.wizards.com/2026/downloads/MagicCompRules 20260227.txt">TXT</a> <a href="https://media.wizards.com/2026/downloads/MagicCompRules%2020261113.txt">TXT</a> <a href="https://media.wizards.com/2026/downloads/MagicCompRules 20261113.pdf">PDF</a>'),
+    async () => {
+      const { latestRulesUrl } = await import('../src/rules-download.js');
+      assert.equal(await latestRulesUrl(), 'https://media.wizards.com/2026/downloads/MagicCompRules%2020261113.txt');
+    },
+  ),
+);
+await test('rules search asks Pinecone first, falls back to keywords', async () => {
+  const asked = [];
+  const pinecone = { search: async (q) => (asked.push(q), [{ rule: '702.21a', text: '702.21a (Ward) Ward is a triggered ability…', score: 0.8 }]) };
+  const r = new Rules(path.join(tmp, 'rules.txt'), { pinecone });
+  assert.match(await r.search('does my aura get countered if the creature has protection-ish stuff'), /^702\.21a \(Ward\)/);
+  assert.equal(r.lastSource, 'pinecone');
+  // A bare rule number is an exact lookup: keywords.
+  assert.match(await r.search('903.10a'), /^903\.10a/);
+  assert.equal(asked.length, 1);
+  // Pinecone down: keyword search still answers.
+  const log = console.log;
+  console.log = () => {};
+  const down = new Rules(path.join(tmp, 'rules.txt'), { pinecone: { search: async () => { throw new Error('pinecone returned 403: nope'); } } });
+  const out = await down.search('commander damage').finally(() => (console.log = log));
+  assert.match(out, /^903\.10a/);
+  assert.equal(down.lastSource, 'keywords');
+});
+await test('Pinecone through the connector: documents API, batches of 96, no key', () =>
+  withEnv({ PINECONE_API_KEY: undefined, PINECONE_BASE_URL: 'https://api.sprites.dev/v1/gateway/pinecone/c9/', PINECONE_INDEX: undefined }, () =>
+    withFetch(
+      (url) => {
+        if (url.endsWith('/indexes')) return new Response(JSON.stringify({ indexes: [{ name: 'mtg-rules' }] }));
+        if (url.includes('/documents/upsert')) return new Response('{}');
+        if (url.includes('/documents/search')) return new Response(JSON.stringify({ matches: [{ _id: '702.21a', _score: 0.81, text: '702.21a (Ward) …', rule: '702.21a' }] }));
+        return new Response('nope', { status: 404 });
+      },
+      async (calls) => {
+        const { makePinecone } = await import('../src/pinecone.js');
+        const pc = makePinecone();
+        assert.deepEqual(await pc.listIndexes(), ['mtg-rules']);
+        const docs = Array.from({ length: 200 }, (_, i) => ({ id: `r${i}`, rule: `r${i}`, text: `rule ${i}` }));
+        const progress = [];
+        await pc.upsert(docs, (done) => progress.push(done));
+        assert.deepEqual(progress, [96, 192, 200]);
+        const up = calls.filter((c) => c.url.includes('/documents/upsert'));
+        assert.equal(up[0].url, 'https://api.sprites.dev/v1/gateway/pinecone/c9/indexes/mtg-rules/namespaces/rules/documents/upsert');
+        assert.equal(JSON.parse(up[0].opts.body).documents.length, 96);
+        assert.deepEqual(JSON.parse(up[0].opts.body).documents[0], { _id: 'r0', text: 'rule 0', rule: 'r0' });
+        assert.deepEqual(await pc.search('ward aura', 3), [{ rule: '702.21a', text: '702.21a (Ward) …', score: 0.81 }]);
+        const search = JSON.parse(calls.find((c) => c.url.includes('/documents/search')).opts.body);
+        assert.deepEqual(search.score_by, [{ type: 'embed', fields: ['text'], query: 'ward aura' }]);
+        assert.ok(calls.every((c) => c.opts.headers['X-Pinecone-Api-Version'] && !c.opts.headers['Api-Key']), 'version header, no key');
+      },
+    ),
+  ),
+);
+await test('Pinecone with a local key looks up the index host first', () =>
+  withEnv({ PINECONE_API_KEY: 'pc-test', PINECONE_BASE_URL: undefined, PINECONE_INDEX: undefined }, () =>
+    withFetch(
+      (url) => {
+        if (url === 'https://api.pinecone.io/indexes/mtg-rules') return new Response(JSON.stringify({ name: 'mtg-rules', host: 'mtg-rules-abc.svc.pinecone.io' }));
+        if (url === 'https://mtg-rules-abc.svc.pinecone.io/namespaces/rules/documents/search') return new Response(JSON.stringify({ result: { hits: [{ _id: '903.10a', _score: 0.7, fields: { text: '903.10a A player…', rule: '903.10a' } }] } }));
+        return new Response('nope', { status: 404 });
+      },
+      async (calls) => {
+        const { makePinecone } = await import('../src/pinecone.js');
+        const hits = await makePinecone().search('commander damage');
+        assert.deepEqual(hits, [{ rule: '903.10a', text: '903.10a A player…', score: 0.7 }]);
+        assert.ok(calls.every((c) => c.opts.headers['Api-Key'] === 'pc-test'));
+      },
+    ),
+  ),
+);
+
 await test('profile remembers lessons and results', () => {
   const p = new Profile(path.join(tmp, 'profile-mem.json'));
   p.addLesson('Taps out on their own turn with instants in hand.', 'habit');

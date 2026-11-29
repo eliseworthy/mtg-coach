@@ -10,6 +10,10 @@ Credits
 
 903.10a A player that's been dealt 21 or more combat damage by the same commander over the course of the game loses the game.
 
+702.21. Ward
+
+702.21a Ward is a triggered ability. Whenever a permanent with ward becomes the target of a spell or ability an opponent controls, that spell or ability is countered unless its controller pays the ward cost.
+
 702.2b A creature with toughness greater than 0 that's been dealt damage by a source with deathtouch since the last time state-based actions were checked is destroyed.
 
 702.19c Trample: if all creatures blocking it are assigned lethal damage, any remaining damage is assigned as its controller chooses among those blocking creatures and the player.

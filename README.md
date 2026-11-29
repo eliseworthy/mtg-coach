@@ -15,6 +15,7 @@ Built during [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/).
 - **Play a real deck against it.** Paste any decklist (Moxfield, MTGA, MTGO or Archidekt text). The agent plays it with real rules tracking, and every card it plays appears in a holo viewer with its art.
 - **Talk instead of typing.** Click the mic, hold **Space**, or turn on **Hands-free**. Hands-free follows table talk: on your turn it gathers everything you say, through pauses as long as you need to tap lands and read cards, and sends when you hand off ("go", "your turn", "I'm done"), ask a question, or declare attackers. When Riker asks you something ("Blocks?"), your answer goes after a normal pause. Speech recognition is primed with the card names in your game, so "Talrand, Sky Summoner" doesn't come out as "tall Rand".
 - **Get coached privately.** Add the cards in your hand to the hand panel, then ask the coach. The coach sees your hand. Your opponent's instructions never include it.
+- **Get rulings with rule numbers.** The full Comprehensive Rules live in Pinecone. Riker and the coach search them by meaning, so a plain-language question ("if I enchant your creature, do I have to pay extra?") finds the right rule (702.21, ward), and they cite the rule that settles it.
 - **Choose how much coaching you want:** off, only when you ask, light (big mistakes only) or heavy (a review after every turn).
 - **Choose who you're playing:**
   - **Commander Riker**: poker face, calculated risks, the occasional trombone story.
@@ -34,7 +35,7 @@ Built during [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/).
  │  mic + speakers      │          │ ├ voice.js      speech in and out ──────────────────┼─▶      ″          ─▶ Deepgram connector (Nova-3, Aura-2)
  └──────────────────────┘          │ ├ game.js       engine for the agent's cards        │
                                    │ ├ cards.js      card text + images ─────────────────┼─▶ Scryfall
-                                   │ ├ rules.js      Comprehensive Rules search          │
+                                   │ ├ rules.js      rules search by meaning ────────────┼─▶      ″          ─▶ Pinecone connector
                                    │ └ profile.js    the coach's notes on you            │
                                    │                                                     │
                                    │ data/  games/  profile.json  cards.json  tts/       │ ← survives sleep
@@ -52,9 +53,11 @@ Built during [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/).
 
 - **It remembers you.** The coach's notebook (`data/profile.json`) and every game sit on the Sprite's disk and grow game after game. A stateless chatbot can't notice that you've made the same misplay three games in a row.
 - **Nothing gets lost.** The game is saved after every message, so you can close the laptop mid-game and pick it up tomorrow. The Sprite sleeps when nobody's playing and wakes up with everything where you left it.
-- **No API keys on the machine.** Both AI services go through **Sprites connectors**:
+- **No API keys on the machine.** Every outside service goes through **Sprites connectors**:
   - **Anthropic:** every Claude call, for both Riker and the coach.
   - **Deepgram:** listening (`/v1/listen`, Nova-3 with card-name keyterms) and speaking (`/v1/speak`, Aura-2).
+  - **Pinecone:** the Comprehensive Rules, one document per rule and glossary entry, embedded by Pinecone itself (llama-text-embed-v2) and searched by meaning.
+  - **ElevenLabs** (a custom connector): character voices. Fly's built-in ElevenLabs connector is for voice agents, so a custom one carries text-to-speech.
 
   The Sprite calls `https://api.sprites.dev/v1/gateway/<provider>/<connection>/…` with no auth header, and the gateway adds the key. The app finds both connectors by itself from `/v1/gateway/list`.
 - **A passcode keeps strangers off your credits.** Set `APP_PASSCODE` and the API refuses anyone without it.
@@ -63,7 +66,7 @@ Built during [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/).
 
 ## Run it on a Sprite
 
-You need a Fly.io account, an Anthropic API key, and (for voice) a Deepgram API key.
+You need a Fly.io account and an Anthropic API key. For voice, a Deepgram key (and optionally ElevenLabs); for rulings, a free Pinecone key.
 
 **1. Create the Sprite** (on your computer)
 
@@ -78,6 +81,8 @@ sprite use mtg-coach
 
 - **Anthropic:** add a connection and paste your API key.
 - **Deepgram:** add a connection and paste a project key from console.deepgram.com.
+- **Pinecone:** add a connection and paste an API key from app.pinecone.io.
+- **ElevenLabs (optional):** add a **Custom API** connection: base URL `https://api.elevenlabs.io`, authentication **Custom header** `xi-api-key`, your key. Then put its gateway URL in `.env` as `ELEVENLABS_BASE_URL=…`.
 
 On each one, open **Access Configuration** and set **Name Prefix** to `mtg-`. Connectors refuse every Sprite until you do.
 
@@ -93,10 +98,11 @@ npm run check-voice   # Deepgram speaks a line, then transcribes it
 
 If a check fails, it prints what it can see on the gateway. A missing Name Prefix is the usual cause.
 
-**4. (Optional) Turn on rules lookups.** Copy the Comprehensive Rules `.txt` link from <https://magic.wizards.com/en/rules>, then:
+**4. Load the rules into Pinecone** (once; about a minute)
 
 ```bash
-npm run fetch-rules -- "<that url>"
+npm run load-rules    # downloads the newest Comprehensive Rules, creates the index, uploads, tests
+npm run check-rules   # a few rules questions and what comes back
 ```
 
 **5. Set a passcode and run it as a Service** (still inside the Sprite)
@@ -129,10 +135,11 @@ sprite checkpoint create --comment "working"
 - **Without spending tokens:** `MOCK_LLM=1 npm start` uses a scripted fake model.
 - **Tests:** `npm test` (offline, no network).
 - **Recasting voices:** set `DEEPGRAM_VOICE_OPPONENT` / `DEEPGRAM_VOICE_COACH` (any `aura-2-*-en` voice), or `VOICE_OPPONENT_ID` / `VOICE_COACH_ID` for ElevenLabs.
+- **Rules locally:** put `PINECONE_API_KEY` in `.env`. Without Pinecone, rules lookups fall back to keyword search over `data/rules.txt`.
 
 ## Known limits
 
-- Claude acts as the rules judge for the interactions between your cards and its cards, so it will sometimes be wrong. Correct it in chat.
+- Claude acts as the rules judge, grounded by the rules it finds in Pinecone, but it can still be wrong about complicated interactions. Correct it in chat.
 - 1v1 only.
 - It only knows your side of the table from what you tell it. Narrate as you play.
 - Fly's ElevenLabs connector is for ElevenLabs voice agents and doesn't allow text-to-speech, so ElevenLabs voices only work locally with your own key.
@@ -151,9 +158,11 @@ src/gateway.js       finds connectors on the Sprites gateway
 src/llm.js           Anthropic Messages API (connector, or a key locally)
 src/deck.js          decklist parser
 src/cards.js         Scryfall lookup + disk cache
-src/rules.js         Comprehensive Rules search
+src/rules.js         Comprehensive Rules: Pinecone search, keyword fallback
+src/pinecone.js      Pinecone documents API (connector, or a key locally)
+src/rules-download.js  finds and downloads the newest rules
 src/profile.js       long-term memory of the player
-scripts/             check-llm, check-voice, fetch-rules
+scripts/             check-llm, check-voice, fetch-rules, load-rules (+ check-rules)
 public/              UI (vanilla HTML/CSS/JS, bundled OFL fonts)
 data/                everything persistent (gitignored)
 ```

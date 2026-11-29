@@ -18,13 +18,34 @@ function recent(msgs) {
   return out;
 }
 
-export async function askCoach({ game, profile, llm }, question) {
+const REF = /\n*<rules_reference>[\s\S]*?<\/rules_reference>/g;
+
+// The rules most relevant to a question the player asked (Pinecone, or keyword
+// search). Empty for "what should I do?" or when no rules are available.
+async function rulesFor(rules, question) {
+  if (!rules || !question) return '';
+  try {
+    const found = await rules.search(question, 4);
+    return rules.lastSource ? `\n\n<rules_reference>\n${found}\n</rules_reference>` : '';
+  } catch {
+    return '';
+  }
+}
+
+// rulesQuery: what the player actually typed or said, to look up rules for.
+export async function askCoach({ game, profile, llm, rules }, question, { rulesQuery } = {}) {
   const s = game.s;
   s.coachMessages ||= [];
-  const q = question?.trim() || 'What are my best options right now? Compare the alternatives and recommend one.';
+  const asked = question?.trim();
+  const q = asked || 'What are my best options right now? Compare the alternatives and recommend one.';
+  // Only the latest question keeps its rules reference, to keep the history short.
+  for (const m of s.coachMessages) {
+    if (m.role === 'user') for (const b of m.content) if (b.type === 'text') b.text = b.text.replace(REF, '');
+  }
+  const ref = await rulesFor(rules, rulesQuery?.trim());
   s.coachMessages.push({
     role: 'user',
-    content: [{ type: 'text', text: `${q}\n\n<game_state>\n${game.coachSnapshot()}\n</game_state>` }],
+    content: [{ type: 'text', text: `${q}${ref}\n\n<game_state>\n${game.coachSnapshot()}\n</game_state>` }],
   });
   const t0 = Date.now();
   const resp = await llm.create({
