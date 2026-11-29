@@ -1,8 +1,10 @@
 // Pinecone: search the Comprehensive Rules by meaning.
 //
-// Each rule and glossary entry is a document in one index. Pinecone embeds the
+// Each rule and glossary entry is a record in one index. Pinecone embeds the
 // text itself (integrated embedding, llama-text-embed-v2), so there's no
-// separate embedding service: we send text, and search with text.
+// separate embedding service: we send text, and search with text. This uses
+// the records API (create-for-model, records/upsert, records/search), which
+// the Sprites gateway handles; the newer documents API wasn't accepted there.
 //
 // On a Sprite this goes through the Sprites Pinecone connector: no key on the
 // machine, and the gateway finds the index's own host for /indexes/<name>/...
@@ -11,8 +13,8 @@ import { discover } from './gateway.js';
 
 export const INDEX = () => process.env.PINECONE_INDEX || 'mtg-rules';
 export const NAMESPACE = 'rules';
-const API_VERSION = '2026-07';
-const BATCH = 96; // most documents per upsert when Pinecone embeds them
+const API_VERSION = '2025-04';
+const BATCH = 96; // most records per upsert when Pinecone embeds them
 
 export function makePinecone() {
   let resolved = null;
@@ -79,13 +81,16 @@ export function makePinecone() {
       return control(`/indexes/${encodeURIComponent(INDEX())}`);
     },
 
-    // One text field, searchable by meaning (embed) and by exact words.
+    // An index that embeds the "text" field itself. Free-plan indexes live in
+    // AWS us-east-1.
     async createIndex() {
-      return control('/indexes', {
+      return control('/indexes/create-for-model', {
         method: 'POST',
         body: JSON.stringify({
           name: INDEX(),
-          schema: { fields: { text: { type: 'string', full_text_search: { language: 'en' }, embed: {} } } },
+          cloud: 'aws',
+          region: 'us-east-1',
+          embed: { model: 'llama-text-embed-v2', field_map: { text: 'text' } },
         }),
       });
     },
@@ -94,10 +99,11 @@ export function makePinecone() {
     // backs off when Pinecone says it's embedding too fast.
     async upsert(docs, onBatch = () => {}) {
       for (let i = 0; i < docs.length; i += BATCH) {
-        const documents = docs.slice(i, i + BATCH).map((d) => ({ _id: d.id, text: d.text, rule: d.rule }));
+        // One JSON record per line (NDJSON).
+        const body = docs.slice(i, i + BATCH).map((d) => JSON.stringify({ _id: d.id, text: d.text, rule: d.rule })).join('\n');
         for (let attempt = 0; ; attempt++) {
           try {
-            await data(`/namespaces/${NAMESPACE}/documents/upsert`, { method: 'POST', body: JSON.stringify({ documents }) }, 60_000);
+            await data(`/records/namespaces/${NAMESPACE}/upsert`, { method: 'POST', body, headers: { 'Content-Type': 'application/x-ndjson' } }, 60_000);
             break;
           } catch (e) {
             if (e.status !== 429 || attempt >= 6) throw e;
@@ -110,18 +116,17 @@ export function makePinecone() {
 
     // Returns [{ rule, text, score }], best first.
     async search(query, k = 5) {
-      const json = await data(`/namespaces/${NAMESPACE}/documents/search`, {
+      const json = await data(`/records/namespaces/${NAMESPACE}/search`, {
         method: 'POST',
-        body: JSON.stringify({ top_k: k, score_by: [{ type: 'embed', fields: ['text'], query: String(query) }], include_fields: ['text', 'rule'] }),
+        body: JSON.stringify({ query: { inputs: { text: String(query) }, top_k: k }, fields: ['text', 'rule'] }),
       });
       return hitsOf(json);
     },
   };
 }
 
-// The search response's exact shape isn't pinned down in the docs, so accept
-// the shapes Pinecone uses: { matches | documents | hits | result.hits }, with
-// fields on the hit itself or under fields / document.
+// Records search answers { result: { hits: [{ _id, _score, fields }] } }; the
+// other shapes are accepted too, in case of a different API version.
 export function hitsOf(json) {
   const list = json.matches || json.documents || json.hits || json.result?.hits || json.data || [];
   return list

@@ -80,7 +80,14 @@ if (!names.includes(INDEX())) {
   try {
     await pc.createIndex();
   } catch (e) {
-    await fail(`Couldn't create the index: ${e.message}`);
+    await fail(`Couldn't create the index: ${e.message}
+
+  You can create it on the Pinecone website instead, then run npm run load-rules again:
+    app.pinecone.io → Indexes → Create index
+    Name: ${INDEX()}
+    Configuration: pick the llama-text-embed-v2 model (Pinecone embeds the text for you)
+    Field map / text field: text
+    Cloud: AWS, region us-east-1 (the free plan's region)`);
   }
 }
 for (let i = 0; ; i++) {

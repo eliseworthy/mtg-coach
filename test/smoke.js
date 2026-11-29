@@ -493,13 +493,14 @@ await test('rules search asks Pinecone first, falls back to keywords', async () 
   assert.match(out, /^903\.10a/);
   assert.equal(down.lastSource, 'keywords');
 });
-await test('Pinecone through the connector: documents API, batches of 96, no key', () =>
+await test('Pinecone through the connector: records API, batches of 96, no key', () =>
   withEnv({ PINECONE_API_KEY: undefined, PINECONE_BASE_URL: 'https://api.sprites.dev/v1/gateway/pinecone/c9/', PINECONE_INDEX: undefined }, () =>
     withFetch(
       (url) => {
         if (url.endsWith('/indexes')) return new Response(JSON.stringify({ indexes: [{ name: 'mtg-rules' }] }));
-        if (url.includes('/documents/upsert')) return new Response('{}');
-        if (url.includes('/documents/search')) return new Response(JSON.stringify({ matches: [{ _id: '702.21a', _score: 0.81, text: '702.21a (Ward) …', rule: '702.21a' }] }));
+        if (url.endsWith('/indexes/create-for-model')) return new Response(JSON.stringify({ name: 'mtg-rules' }), { status: 201 });
+        if (url.includes('/records/namespaces/rules/upsert')) return new Response('', { status: 201 });
+        if (url.includes('/records/namespaces/rules/search')) return new Response(JSON.stringify({ result: { hits: [{ _id: '702.21a', _score: 0.81, fields: { text: '702.21a (Ward) …', rule: '702.21a' } }] } }));
         return new Response('nope', { status: 404 });
       },
       async (calls) => {
@@ -510,13 +511,19 @@ await test('Pinecone through the connector: documents API, batches of 96, no key
         const progress = [];
         await pc.upsert(docs, (done) => progress.push(done));
         assert.deepEqual(progress, [96, 192, 200]);
-        const up = calls.filter((c) => c.url.includes('/documents/upsert'));
-        assert.equal(up[0].url, 'https://api.sprites.dev/v1/gateway/pinecone/c9/indexes/mtg-rules/namespaces/rules/documents/upsert');
-        assert.equal(JSON.parse(up[0].opts.body).documents.length, 96);
-        assert.deepEqual(JSON.parse(up[0].opts.body).documents[0], { _id: 'r0', text: 'rule 0', rule: 'r0' });
+        const up = calls.filter((c) => c.url.includes('/records/namespaces/rules/upsert'));
+        assert.equal(up[0].url, 'https://api.sprites.dev/v1/gateway/pinecone/c9/indexes/mtg-rules/records/namespaces/rules/upsert');
+        assert.equal(up[0].opts.headers['Content-Type'], 'application/x-ndjson');
+        const lines = up[0].opts.body.split('\n');
+        assert.equal(lines.length, 96);
+        assert.deepEqual(JSON.parse(lines[0]), { _id: 'r0', text: 'rule 0', rule: 'r0' });
         assert.deepEqual(await pc.search('ward aura', 3), [{ rule: '702.21a', text: '702.21a (Ward) …', score: 0.81 }]);
-        const search = JSON.parse(calls.find((c) => c.url.includes('/documents/search')).opts.body);
-        assert.deepEqual(search.score_by, [{ type: 'embed', fields: ['text'], query: 'ward aura' }]);
+        const search = JSON.parse(calls.find((c) => c.url.includes('/records/namespaces/rules/search')).opts.body);
+        assert.deepEqual(search, { query: { inputs: { text: 'ward aura' }, top_k: 3 }, fields: ['text', 'rule'] });
+        await pc.createIndex();
+        const create = calls.find((c) => c.url.endsWith('/indexes/create-for-model'));
+        assert.equal(create.url, 'https://api.sprites.dev/v1/gateway/pinecone/c9/indexes/create-for-model');
+        assert.deepEqual(JSON.parse(create.opts.body).embed, { model: 'llama-text-embed-v2', field_map: { text: 'text' } });
         assert.ok(calls.every((c) => c.opts.headers['X-Pinecone-Api-Version'] && !c.opts.headers['Api-Key']), 'version header, no key');
       },
     ),
@@ -527,7 +534,7 @@ await test('Pinecone with a local key looks up the index host first', () =>
     withFetch(
       (url) => {
         if (url === 'https://api.pinecone.io/indexes/mtg-rules') return new Response(JSON.stringify({ name: 'mtg-rules', host: 'mtg-rules-abc.svc.pinecone.io' }));
-        if (url === 'https://mtg-rules-abc.svc.pinecone.io/namespaces/rules/documents/search') return new Response(JSON.stringify({ result: { hits: [{ _id: '903.10a', _score: 0.7, fields: { text: '903.10a A player…', rule: '903.10a' } }] } }));
+        if (url === 'https://mtg-rules-abc.svc.pinecone.io/records/namespaces/rules/search') return new Response(JSON.stringify({ result: { hits: [{ _id: '903.10a', _score: 0.7, fields: { text: '903.10a A player…', rule: '903.10a' } }] } }));
         return new Response('nope', { status: 404 });
       },
       async (calls) => {
