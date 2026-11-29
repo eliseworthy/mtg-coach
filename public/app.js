@@ -809,12 +809,14 @@ function watchSilence(stream, { silenceMs = 1100, giveUpMs = 8000, onDone }) {
   let calibrated = false;
   let spoke = false;
   let loudMs = 0; // a click or a cough isn't speech: it takes 150ms of sound
+  let peak = 0; // a real mic always hears a little; exact silence means a dead stream
   let quietSince = t0;
   const timer = setInterval(() => {
     analyser.getFloatTimeDomainData(buf);
     let sum = 0;
     for (const x of buf) sum += x * x;
     const rms = Math.sqrt(sum / buf.length);
+    peak = Math.max(peak, rms);
     const now = performance.now();
     if (now - t0 < 300) {
       noise = Math.max(noise, rms); // room noise for the first moment
@@ -841,6 +843,7 @@ function watchSilence(stream, { silenceMs = 1100, giveUpMs = 8000, onDone }) {
     if (finished) return;
     finished = true;
     if (!spokeAtAll && calibrated) roomNoise = noise; // a quiet stretch: a good noise sample
+    if (!spokeAtAll && performance.now() - t0 > 3000 && peak < 1e-5) setTimeout(() => dropMic('it heard nothing at all'), 0);
     clearInterval(timer);
     ctx.close().catch(() => {});
     onDone(spokeAtAll);
@@ -852,12 +855,33 @@ function watchSilence(stream, { silenceMs = 1100, giveUpMs = 8000, onDone }) {
 // two, and Safari clips your first word. It closes after a quiet spell.
 let micStream = null;
 let micTimer = null;
+// If another app takes the mic (a screen recorder, a call) or the input
+// device changes, an open stream can end or go silent without an error, so
+// the mic is reopened whenever it looks unhealthy.
+const micHealthy = (st) => st?.getAudioTracks().some((t) => t.readyState === 'live' && t.enabled && !t.muted);
+function dropMic(why) {
+  if (!micStream) return;
+  console.warn(`Reopening the microphone (${why})`);
+  micStream.getTracks().forEach((t) => t.stop());
+  micStream = null;
+  if (listener.active) {
+    listener.cancel();
+    setTimeout(() => maybeListen(), 400); // hands-free carries on with a fresh mic
+  }
+}
 async function getMic() {
   clearTimeout(micTimer);
-  if (micStream?.getAudioTracks().some((t) => t.readyState === 'live')) return micStream;
-  micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  if (micHealthy(micStream)) return micStream;
+  if (micStream) dropMic('it went quiet');
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  for (const t of stream.getAudioTracks()) {
+    t.addEventListener('ended', () => micStream === stream && dropMic('it was closed'));
+    t.addEventListener('mute', () => micStream === stream && dropMic('it was muted'));
+  }
+  micStream = stream;
   return micStream;
 }
+navigator.mediaDevices?.addEventListener?.('devicechange', () => dropMic('the audio devices changed'));
 function releaseMicLater(ms = handsFree ? 5 * 60_000 : 60_000) {
   clearTimeout(micTimer);
   micTimer = setTimeout(() => {
@@ -1057,6 +1081,7 @@ function setupListening() {
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && listener.active) listener.cancel();
+    if (!document.hidden) maybeListen(); // back on the page: hands-free picks up again
   });
 }
 
