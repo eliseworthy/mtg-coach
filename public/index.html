@@ -14,6 +14,7 @@
     <div class="brand" title="Your commander for Commander, holding the rank of Commander"><span class="sigil" aria-hidden="true"></span><span class="full">Commander Commander Commander</span><span class="short" aria-hidden="true">Commander<sup>3</sup></span></div>
     <div id="turnInfo" class="turn-info"></div>
     <div class="top-actions">
+      <button type="button" id="learnToggle" class="ghost toggle" title="Click a card to see what its keywords and always-on abilities mean, and tag creatures with what matters in combat"></button>
       <button id="memoryBtn" class="ghost">What the coach remembers</button>
       <button id="newGameBtn" class="ghost">New game</button>
     </div>
@@ -123,6 +124,7 @@
           <div id="agentLife" class="life" aria-label="Opponent's life">40</div>
         </div>
         <div id="agentCounts" class="counts"></div>
+        <div id="agentSpells"></div>
         <div id="agentZones"></div>
         <label class="peek"><input type="checkbox" id="peek"> Peek at their hand (debug)</label>
         <div id="agentHand"></div>
@@ -157,9 +159,11 @@
           </svg>
           <div class="viewer-card">
             <img id="viewerImg" alt="">
+            <div id="viewerCounters" class="viewer-counters"></div>
             <div id="viewerText" class="viewer-text hidden"></div>
           </div>
         </div>
+        <div id="viewerLearn" class="learn hidden"></div>
         <button id="viewerBack" class="link hidden" type="button">Back to your opponent's latest play</button>
       </figure>
 
@@ -204,5 +208,7 @@
   </dialog>
 
   <script type="module" src="/app.js"></script>
+  <div id="cardZoom" class="card-zoom" aria-hidden="true"><img alt=""><div class="zoom-counters"></div></div>
+  <div id="spellReveal" class="spell-reveal hidden" role="status" aria-live="assertive"></div>
 </body>
 </html>

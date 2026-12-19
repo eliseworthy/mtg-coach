@@ -135,6 +135,25 @@ export class CardDB {
     return this.get(name)?.image || null;
   }
 
+  // Full rules text, one ability per line ("//" between the faces of a
+  // double-faced card), and Scryfall's keyword list ("Flying", "Ward"…).
+  oracle(name) {
+    const c = this.get(name);
+    if (!c) return '';
+    return c.faces ? c.faces.map((f) => f.oracle_text).filter(Boolean).join('\n//\n') : c.oracle_text || '';
+  }
+
+  keywords(name) {
+    return this.get(name)?.keywords || [];
+  }
+
+  // Printed power/toughness/loyalty of the front face (strings, e.g. "3", "*").
+  stats(name) {
+    const c = this.get(name);
+    const f = c?.faces?.[0] || c;
+    return f ? { power: f.power, toughness: f.toughness, loyalty: f.loyalty } : {};
+  }
+
   typeLine(name) {
     return this.get(name)?.type_line?.toLowerCase() ?? null;
   }

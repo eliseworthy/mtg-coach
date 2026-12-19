@@ -49,7 +49,11 @@ export function createMockLLM(getGame) {
         return textReply('Land, go. <coach>Nice — you used all your mana last turn.</coach> Your turn.');
       }
       if (/\battack/i.test(said)) return textReply('I take it on the chin. Anything else before you pass?');
-      const play = said.match(/I (?:play|cast) ([^.,!]+)/i);
+      const failed = messages[messages.length - 1]?.content?.find?.((b) => b.type === 'tool_result' && b.is_error);
+      if (failed) return textReply(`Hold on: ${String(failed.content).replace(/^Error:\s*/, '').split(/\. (?:Their untapped|The sources|Call lookup)/)[0].replace(/\.$/, '')}.`);
+      const cast = said.match(/I cast ([^.,!]+)/i);
+      if (cast && step === 0) return toolReply('player_cast', { card: cast[1].trim() });
+      const play = said.match(/I play ([^.,!]+)/i);
       if (play && step === 0) return toolReply('player_permanent', { action: 'add', name: play[1].trim() });
       if (/coach/i.test(said)) return textReply('<coach>Think about what your opponent can do with their open mana before you commit.</coach>');
       return textReply('Got it.');

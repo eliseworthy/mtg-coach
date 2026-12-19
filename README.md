@@ -22,6 +22,10 @@ Built during [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/).
   - **Riker & his Imzadi**: you're Deanna Troi. Expect light, PG flirting with your counselor.
   - **Your weird uncle**: playing since 1993, calls every mana creature "a dork", and almost tells the laundromat story.
   - **Friendly game-store regular** or **Focused grinder**.
+- **Turn on learning mode** to see what cards mean. Click any card and a panel beside it explains its keywords in plain English, its always-on abilities, what's true of it right now (tapped, arrived this turn, its size with counters), and what it does when it attacks or blocks. Creatures on the battlefield get tags like "Flying · Deathtouch", so you don't walk into a blocker you forgot about.
+- **Never miss Riker's instants.** When he casts an instant or sorcery, it fills the screen for a few seconds, says whether it was on your turn and what it targets, and then waits in a "Spells cast" strip on his side of the table. Click it to look again.
+- **Your mana is tapped for you.** Say "I cast Swords to Plowshares" and the app works out which of your lands and mana rocks pay for it (basics for colors, Sol Ring for generic, creatures and Treasures last), taps them, and tells you if you can't afford it. Say what you tapped if you'd rather choose ("tapping Plains and Sol Ring"). Your lands untap when Riker passes the turn.
+- **Counters are tracked on the cards:** +1/+1, -1/-1, loyalty and the rest show as badges, with each creature's current size. Hover over the card in the viewer to see it full size.
 - **See what it remembers.** "What the coach remembers" shows your record, recent games and every note it has taken on your play.
 
 ## How it works
@@ -30,7 +34,7 @@ Built during [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/).
  You + your paper deck                     Fly.io Sprite "mtg-coach" (a persistent Linux VM)
  ┌──────────────────────┐  HTTPS   ┌─────────────────────────────────────────────────────┐
  │ Browser (laptop or   │ ───────▶ │ server.js       Node, zero dependencies             │
- │ phone at the table)  │ ◀─────── │ ├ agent.js      Riker: Claude + 27 game tools ──────┼─▶ Sprites gateway ─▶ Anthropic connector ─▶ Claude
+ │ phone at the table)  │ ◀─────── │ ├ agent.js      Riker: Claude + 30 game tools ──────┼─▶ Sprites gateway ─▶ Anthropic connector ─▶ Claude
  │  chat, board, cards  │          │ ├ coach.js      the private coach ──────────────────┼─▶      ″          ─▶ Anthropic connector
  │  mic + speakers      │          │ ├ voice.js      speech in and out ──────────────────┼─▶      ″          ─▶ Deepgram connector (Nova-3, Aura-2)
  └──────────────────────┘          │ ├ game.js       engine for the agent's cards        │
@@ -124,7 +128,7 @@ sprite checkpoint create --comment "working"
 
 ### Playing tips
 
-- **Say what you do, in table talk:** "Island, cast Arcane Signet", "I attack Riker with Talrand", "no blocks". Then say "go" or press **Pass the turn**. In hands-free, Enter or a mic click sends what it has gathered so far.
+- **Say what you do, in table talk:** "Island, cast Arcane Signet", "I attack Riker with Talrand", "no blocks". Mention cost reductions, X and free casts ("Hydroid Krasis for X equals 4", "cascading into it for free") so the mana comes out right. Then say "go" or press **Pass the turn**. In hands-free, Enter or a mic click sends what it has gathered so far.
 - **Ask questions:** **Coach me** asks the coach about your options (with your hand, if you've entered it). **Why that play?** asks Riker to explain his last move.
 - **Correct it when it's wrong:** "that creature is summoning sick". It fixes the board and carries on.
 - **Bring your decks:** in Moxfield, choose **Export → Copy plain text** and paste it in. Decks are saved for next time unless you untick the box.
@@ -142,6 +146,7 @@ sprite checkpoint create --comment "working"
 - Claude acts as the rules judge, grounded by the rules it finds in Pinecone, but it can still be wrong about complicated interactions. Correct it in chat.
 - 1v1 only.
 - It only knows your side of the table from what you tell it. Narrate as you play.
+- Tapping your mana is a best guess from each card's text. Mana with strings attached ("spend this mana only on…") is used last and flagged, and pain lands are noted but not taken off your life. Say what you tapped when it matters.
 - Fly's ElevenLabs connector is for ElevenLabs voice agents and doesn't allow text-to-speech, so ElevenLabs voices only work locally with your own key.
 
 ## Project layout
@@ -153,6 +158,7 @@ src/coach.js         the private coach (sees your hand, never Riker's)
 src/prompts.js       rules prompt, personalities, coaching levels
 src/tools.js         tool schemas + dispatch
 src/game.js          engine: zones, turns, mana, combat checks, per-viewer snapshots
+src/mana.js          what each card taps for, and which sources pay a cost
 src/voice.js         Deepgram listening + speaking, ElevenLabs, voice casting
 src/gateway.js       finds connectors on the Sprites gateway
 src/llm.js           Anthropic Messages API (connector, or a key locally)

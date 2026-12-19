@@ -450,6 +450,204 @@ await test('the coach gets the rules for what you asked, and only the latest kee
   assert.doesNotMatch(seen[1], /rules_reference/, 'no lookup without a question, and the old one is dropped');
 });
 
+await test('counters: +1/+1 and -1/-1 cancel, sizes update, both sides, cleared on leaving play', async () => {
+  const { runTool } = await import('../src/tools.js');
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper', firstPlayer: 'agent' }, cards);
+  const elf = g.mk('Llanowar Elves');
+  g.place('agent', 'battlefield', elf);
+  g.playerPermanent({ action: 'add', name: 'Craterhoof Behemoth' });
+  const hoof = g.s.human.battlefield.find((c) => c.name === 'Craterhoof Behemoth');
+
+  assert.match(g.addCounters([elf.id], '+1/+1 counters', 2), /Llanowar Elves \(c\d+\): \+1\/\+1 ×2, now 3\/3/);
+  assert.match(g.addCounters(elf.id, '-1/-1'), /\+1\/\+1, now 2\/2/, '-1/-1 cancels one +1/+1');
+  // The player's creature is found by id without naming a side.
+  assert.match(g.addCounters([hoof.id], 'p1p1'), /Craterhoof Behemoth.*\+1\/\+1, now 6\/6/);
+  assert.match(g.addCounters([elf.id], 'shield', 1), /shield/);
+  assert.match(g.addCounters([elf.id], 'shield', -5), /Llanowar Elves \(c\d+\): \+1\/\+1$/, 'removing more than there are just clears them');
+  assert.throws(() => g.addCounters([elf.id], '+1/+1', 0), /other than 0/);
+  assert.throws(() => g.addCounters(['c999'], '+1/+1'), /isn't on either battlefield/);
+
+  // Riker sees counters and the current size; the browser gets them too.
+  assert.match(g.agentSnapshot(), /Llanowar Elves \([^)]*counters: \+1\/\+1, now 2\/2\)/);
+  const pub = g.publicView().agent.battlefield.find((c) => c.id === elf.id);
+  assert.deepEqual(pub.counters, { '+1/+1': 1 });
+  assert.equal(pub.pt, '2/2');
+
+  // Through the tool, several cards at once.
+  const out = await runTool({ game: g, cards }, 'add_counters', { cards: [elf.id, hoof.id], kind: '+1/+1', amount: 1 });
+  assert.match(String(out), /now 3\/3.*now 7\/7/);
+
+  // Leaving the battlefield wipes them.
+  g.moveCard(elf.id, 'graveyard');
+  g.moveCard(g.s.agent.graveyard.find((c) => c.name === 'Llanowar Elves').id, 'battlefield');
+  assert.equal(g.s.agent.battlefield.find((c) => c.name === 'Llanowar Elves').counters, undefined);
+});
+
+await test('learning mode: keywords in plain English, always-on vs triggered vs activated, combat tags', async () => {
+  const { explain, combatTags } = await import('../public/learning.js');
+  const angel = { name: 'Serra Angel', type: 'creature — angel', size: '4/4', keywords: ['Flying', 'Vigilance'], oracle: 'Flying, vigilance (This creature can\'t be blocked except by creatures with flying or reach.)' };
+  const a = explain(angel);
+  assert.deepEqual(a.keywords.map((k) => k.label), ['Flying', 'Vigilance']);
+  assert.match(a.keywords[0].meaning, /flying or reach/);
+  assert.deepEqual(a.always, []);
+  assert.deepEqual(combatTags(angel), ['Flying', 'Vigilance']);
+
+  const brute = {
+    name: 'Grumpy Brute', type: 'creature — ogre', size: '5/3', zone: 'battlefield', tapped: true, sick: true,
+    counters: { '+1/+1': 2 }, keywords: ['Ward', 'Scry'],
+    oracle: 'Ward {2}\nGrumpy Brute can\'t block.\nCreatures your opponents control can\'t block.\nWhenever Grumpy Brute attacks, scry 1.\nWhen Grumpy Brute enters, scry 2.\n{T}: Add {R}.',
+  };
+  const b = explain(brute);
+  assert.deepEqual(b.keywords.map((k) => k.label), ['Ward {2}'], 'Scry is a keyword action, not an ability');
+  assert.deepEqual(b.always.map((x) => x.text), ["Grumpy Brute can't block.", "Creatures your opponents control can't block."]);
+  assert.ok(b.always.every((x) => x.combat));
+  assert.deepEqual(b.inCombat, ['Whenever Grumpy Brute attacks, scry 1.']);
+  assert.match(b.now.join(' '), /right now: 5\/3 \(with 2 \+1\/\+1 counters\).*Tapped.*Arrived this turn/);
+  assert.deepEqual(combatTags(brute), ['Ward {2}', "Can't block"], 'the team-wide line does not tag the Brute itself');
+
+  const walker = { name: 'Sea Sprite', type: 'creature', keywords: ['Islandwalk'], oracle: 'Islandwalk' };
+  assert.match(explain(walker).keywords[0].meaning, /controls an Island/);
+  const token = { name: 'Spirit', type: '', size: '1/1', keywords: [], oracle: '1/1 Flying' };
+  assert.deepEqual(combatTags(token), ['Flying']);
+  const bolt = { name: 'Lightning Bolt', type: 'instant', keywords: [], oracle: 'Lightning Bolt deals 3 damage to any target.' };
+  assert.deepEqual(explain(bolt).effect, ['Lightning Bolt deals 3 damage to any target.']);
+  assert.deepEqual(combatTags(bolt), []);
+});
+
+console.log('mana');
+const { parseCost, manaOptions, planPayment } = await import('../src/mana.js');
+// A few more real cards for the mana tests (Scryfall's fields, trimmed).
+for (const c of [
+  { name: 'Plains', type_line: 'Basic Land — Plains', oracle_text: '({T}: Add {W}.)', mana_cost: '' },
+  { name: 'Prairie Stream', type_line: 'Land — Plains Island', oracle_text: '({T}: Add {W} or {U}.)\nThis land enters tapped unless you control two or more basic lands.', mana_cost: '' },
+  { name: 'Adarkar Wastes', type_line: 'Land', oracle_text: '{T}: Add {C}.\n{T}: Add {W} or {U}. This land deals 1 damage to you.', mana_cost: '' },
+  { name: 'Command Tower', type_line: 'Land', oracle_text: "{T}: Add one mana of any color in your commander's color identity.", mana_cost: '' },
+  { name: 'Evolving Wilds', type_line: 'Land', oracle_text: '{T}, Sacrifice this land: Search your library for a basic land card, put it onto the battlefield tapped, then shuffle.', mana_cost: '' },
+  { name: 'Arcane Signet', type_line: 'Artifact', oracle_text: "{T}: Add one mana of any color in your commander's color identity.", mana_cost: '{2}' },
+  { name: 'Eldrazi Temple', type_line: 'Land', oracle_text: '{T}: Add {C}.\n{T}: Add {C}{C}. Spend this mana only to cast colorless Eldrazi spells or activate abilities of colorless Eldrazi.', mana_cost: '' },
+  { name: 'Talrand, Sky Summoner', type_line: 'Legendary Creature — Merfolk Wizard', oracle_text: 'Whenever you cast an instant or sorcery spell, create a 2/2 blue Drake creature token with flying.', mana_cost: '{2}{U}{U}', color_identity: ['U'], power: '2', toughness: '2' },
+  { name: 'Swords to Plowshares', type_line: 'Instant', oracle_text: 'Exile target creature. Its controller gains life equal to its power.', mana_cost: '{W}' },
+  { name: 'Hydroid Krasis', type_line: 'Creature — Jellyfish Hydra Beast', oracle_text: 'When you cast this spell, you gain half X life and draw half X cards, rounded down.', mana_cost: '{X}{G}{U}', power: '0', toughness: '0' },
+]) cards.put(c);
+
+await test('reads mana costs: generic, colored, hybrid, X, Phyrexian', () => {
+  const c = parseCost('{X}{2}{W}{W/U}{G/P}');
+  assert.equal(c.generic, 2);
+  assert.equal(c.x, 1);
+  assert.deepEqual(c.pips.map((p) => p.colors), [['W'], ['W', 'U'], ['G']]);
+  assert.ok(c.pips[2].phyrexian);
+});
+await test('reads what lands and rocks tap for', () => {
+  const opts = (name) => manaOptions({ name }, { cards, identity: ['U'] });
+  assert.deepEqual(opts('Plains')[0].units, [['W']]);
+  assert.deepEqual(opts('Prairie Stream')[0].units, [['W', 'U']]);
+  assert.deepEqual(opts('Sol Ring')[0].units, [['C'], ['C']]);
+  const wastes = opts('Adarkar Wastes');
+  assert.equal(wastes.length, 2);
+  assert.ok(wastes[1].pain && !wastes[0].pain);
+  assert.deepEqual(opts('Command Tower')[0].units, [['U']], "commander's colors");
+  assert.deepEqual(opts('Evolving Wilds'), [], 'fetchlands make no mana');
+  assert.ok(opts('Eldrazi Temple')[1].caveat, 'restricted mana is flagged');
+  assert.equal(manaOptions({ name: 'Mystery Land' }, { cards }), null, 'unknown card');
+  assert.ok(manaOptions({ name: 'Treasure', token: true }, { cards })[0].sacrifice);
+});
+await test('picks the obvious sources: basics for colors, colorless for generic', () => {
+  const src = (id, name) => ({ id, name, options: manaOptions({ name }, { cards, identity: ['W', 'U'] }) });
+  const board = [src('p1', 'Plains'), src('p2', 'Island'), src('p3', 'Prairie Stream'), src('p4', 'Sol Ring'), src('p5', 'Command Tower')];
+  const names = (r) => r.taps.map((t) => t.name).sort();
+  assert.deepEqual(names(planPayment(parseCost('{W}'), board)), ['Plains']);
+  assert.deepEqual(names(planPayment(parseCost('{2}{U}'), board)), ['Island', 'Sol Ring']);
+  assert.deepEqual(names(planPayment(parseCost('{W}{W}'), board)), ['Plains', 'Prairie Stream']);
+  const big = planPayment(parseCost('{3}{W}{U}'), board);
+  assert.deepEqual(names(big), ['Island', 'Plains', 'Prairie Stream', 'Sol Ring']);
+  assert.equal(big.taps.find((t) => t.name === 'Sol Ring').mana, '{C}{C}');
+  const short = planPayment(parseCost('{B}'), board);
+  assert.equal(short.ok, false);
+  assert.match(short.reason, /\{B\}/);
+  assert.match(planPayment(parseCost('{9}'), board).reason, /9 mana and they have 6/);
+});
+
+await test("player_cast taps the player's lands, and refuses when they're short", async () => {
+  const { runTool } = await import('../src/tools.js');
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper', firstPlayer: 'human' }, cards);
+  const h = g.s.human;
+  for (const name of ['Island', 'Island', 'Plains', 'Sol Ring']) g.playerPermanent({ action: 'add', name });
+  h.handCount = 6;
+  const out = await runTool({ game: g, cards }, 'player_cast', { card: 'Swords to Plowshares', targets: 'c5' });
+  assert.match(out, /tapped Plains \{W\}/);
+  assert.equal(h.battlefield.find((c) => c.name === 'Plains').tapped, true);
+  assert.equal(h.graveyard.at(-1).name, 'Swords to Plowshares', 'instant → graveyard');
+  assert.equal(h.handCount, 5);
+  assert.match(g.agentSnapshot(), /Untapped mana: 4 — Island \{U\}, Island \{U\}, Sol Ring \{C\}\{C\}/);
+
+  // Their commander from the command zone: Sol Ring + both Islands.
+  const cmd = await runTool({ game: g, cards }, 'player_cast', { card: 'Talrand, Sky Summoner' });
+  assert.match(cmd, /→ battlefield/);
+  assert.ok(h.battlefield.some((c) => c.name === 'Talrand, Sky Summoner' && c.commander));
+  assert.deepEqual(h.battlefield.filter((c) => c.tapped).map((c) => c.name).sort(), ['Island', 'Island', 'Plains', 'Sol Ring']);
+  assert.equal(h.commanderCasts['Talrand, Sky Summoner'], 1);
+
+  // Everything is tapped: Counterspell can't be paid, and nothing is recorded.
+  const before = h.graveyard.length;
+  await assert.rejects(() => runTool({ game: g, cards }, 'player_cast', { card: 'Counterspell' }), /Cooper can't pay for Counterspell: it costs \{U\}\{U\}.*don't have enough mana/s);
+  assert.equal(h.graveyard.length, before);
+
+  // Their untap step is when Riker ends his turn.
+  g.s.active = 'agent';
+  g.endTurn();
+  assert.ok(h.battlefield.every((c) => !c.tapped));
+  // A cost reduction, X spells, and free spells.
+  assert.match(await runTool({ game: g, cards }, 'player_cast', { card: 'Counterspell', cost: '{U}' }), /paid \{U\}: tapped Island \{U\}/);
+  await assert.rejects(() => runTool({ game: g, cards }, 'player_cast', { card: 'Hydroid Krasis' }), /X in its cost.*pass x/);
+  g.playerPermanent({ action: 'add', name: 'Forest' });
+  assert.match(await runTool({ game: g, cards }, 'player_cast', { card: 'Hydroid Krasis', x: 1 }), /paid \{X\}\{G\}\{U\} with X=1/);
+  assert.match(await runTool({ game: g, cards }, 'player_cast', { card: 'Craterhoof Behemoth', free: true }), /without paying its mana cost/);
+  await assert.rejects(() => runTool({ game: g, cards }, 'player_cast', { card: 'Forest' }), /lands are played, not cast/);
+});
+
+await test('player_cast uses the sources they name, and player_pay pays for abilities', async () => {
+  const { runTool } = await import('../src/tools.js');
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper', firstPlayer: 'human' }, cards);
+  const h = g.s.human;
+  for (const name of ['Island', 'Island', 'Sol Ring']) g.playerPermanent({ action: 'add', name });
+  const [i1, i2, ring] = h.battlefield.map((c) => c.id);
+  await assert.rejects(() => runTool({ game: g, cards }, 'player_cast', { card: 'Counterspell', tap: [ring] }), /sources they named make: Sol Ring/);
+  assert.match(await runTool({ game: g, cards }, 'player_cast', { card: 'Counterspell', tap: [i1, i2] }), /tapped Island \{U\}, Island \{U\}/);
+  await assert.rejects(() => runTool({ game: g, cards }, 'player_cast', { card: 'Counterspell', tap: [i1, i2] }), /already tapped in your record/);
+  assert.match(await runTool({ game: g, cards }, 'player_pay', { cost: '{2}', for: 'equip' }), /paid \{2\} for equip: tapped Sol Ring \{C\}\{C\}/);
+  // Llanowar Elves can't tap for mana the turn it arrives.
+  g.playerPermanent({ action: 'add', name: 'Llanowar Elves' });
+  assert.throws(() => g.playerPay('{G}', { forWhat: 'test' }), /can't pay/);
+  g.s.turn += 2;
+  assert.match(g.playerPay('{G}', { forWhat: 'test' }), /Llanowar Elves \{G\}/);
+});
+
+await test('the agent hears when the player is short on mana', async () => {
+  const game = Game.create({ agentDeck, humanDeck, playerName: 'Cooper', firstPlayer: 'human' }, cards);
+  const ctx = { game, cards, rules: new Rules(), profile: new Profile(path.join(tmp, 'profile-mana.json')), llm: createMockLLM(() => game) };
+  game.playerPermanent({ action: 'add', name: 'Island' });
+  const { actions } = await runAgent(ctx, 'Cooper: I cast Counterspell.');
+  assert.equal(actions[0].tool, 'player_cast');
+  assert.ok(actions[0].error, JSON.stringify(actions));
+  assert.match(game.s.transcript.at(-1).text, /can't pay for Counterspell/);
+  assert.equal(game.s.human.graveyard.length, 0);
+});
+
+await test("Riker's instants are kept for the player to see", () => {
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper', firstPlayer: 'human' }, cards);
+  const a = g.s.agent;
+  a.hand.push(a.library.splice(a.library.findIndex((c) => c.name === 'Cultivate'), 1)[0]);
+  const out = g.castSpell('Cultivate');
+  assert.match(out, /Tell Cooper you cast Cultivate/, "on the player's turn, say it out loud");
+  const v = g.publicView();
+  assert.equal(v.agent.recentSpells.length, 1);
+  assert.equal(v.agent.recentSpells[0].name, 'Cultivate');
+  assert.equal(v.agent.recentSpells[0].theirTurn, true);
+  assert.equal(v.spotlight.spell, true);
+  assert.equal(v.spotlight.theirTurn, true);
+  assert.equal(typeof v.human.openMana, 'number');
+});
+
 console.log('rules + memory');
 await test('rules search finds commander damage', async () => {
   const r = new Rules(path.join(tmp, 'rules.txt'));

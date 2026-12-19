@@ -62,9 +62,14 @@ export const TOOLS = [
     tapped: bool('true = tap, false = untap.'),
     side: { type: 'string', enum: ['agent', 'player'] },
   }, ['cards', 'tapped']),
-  tool('set_card_note', 'Attach a note to a permanent: counters, damage marked, auras/equipment attached, "animated 3/3", "goaded". Empty note clears it.', {
+  tool('add_counters', 'Put counters on permanents (yours or the player\'s), or remove them with a negative amount. Use it for every +1/+1, -1/-1, loyalty, shield, oil or other counter; +1/+1 and -1/-1 cancel out automatically.', {
+    cards: { type: 'array', items: { type: 'string' }, description: 'Card ids, e.g. ["c12"], or several for "each creature you control".' },
+    kind: str('"+1/+1", "-1/-1", "loyalty", "shield", "oil", …'),
+    amount: num('How many on each card. Negative removes. Default 1.'),
+  }, ['cards', 'kind']),
+  tool('set_card_note', 'Attach a note to a permanent: damage marked, auras/equipment attached, "animated 3/3", "goaded". (Counters go through add_counters.) Empty note clears it.', {
     card: str('Card id.'),
-    note: str('The note, e.g. "+1/+1 x3, equipped with c40 Swiftfoot Boots".'),
+    note: str('The note, e.g. "equipped with c40 Swiftfoot Boots".'),
     side: { type: 'string', enum: ['agent', 'player'] },
   }, ['card', 'note']),
   tool('create_tokens', 'Create tokens on your battlefield.', {
@@ -113,7 +118,25 @@ export const TOOLS = [
   }, ['to', 'commander', 'amount']),
 
   // --- the player's paper cards ---
-  tool('player_permanent', "Record a change on the PLAYER's battlefield (their paper cards). add: something entered (if it's their commander, it comes from the command zone and tax is tracked). remove: it left (died, exiled, bounced). update: tapped/untapped or a note.", {
+  tool('player_cast', "The PLAYER casts a spell (their commander too). Works out which of their untapped lands and mana sources pay for it, taps them, and puts the card where it goes: battlefield for permanents, graveyard for instants and sorceries. If they can't pay, it returns an error: tell them they don't have enough mana. Lands are played, not cast: use player_permanent for those.", {
+    card: str('Card name, as printed.'),
+    from: zone("Where they cast it from. Default: the command zone for their commander, otherwise hand."),
+    tap: list('Only if the player said what they tapped: their permanent ids or names. Otherwise leave it out and the likeliest sources are tapped.'),
+    x: num('The value of X, for spells with X in the cost.'),
+    cost: str('Only if they pay something other than the printed cost (a reduction, an alternative cost, kicker), e.g. "{1}{U}". Commander tax is added for you.'),
+    free: bool('They cast it without paying its mana cost (cascade, free spells).'),
+    targets: str('What it targets, in plain words.'),
+    resolves_to: zone('Where it ends up, if not the default. Use "countered" if it was countered.', ['countered']),
+    note: str('Anything worth logging (modes, kicker).'),
+  }, ['card']),
+  tool('player_pay', "The PLAYER pays mana for something that isn't casting a spell: an activated ability (equip, Rogue's Passage), a ward cost, a tax. Taps their sources like player_cast does, or errors if they can't pay.", {
+    cost: str('The mana to pay, e.g. "{2}" or "{1}{W}".'),
+    for: str('What it pays for, in plain words (e.g. "equip Bonesplitter to p12").'),
+    card: str('Their permanent whose ability it is (id or name), if any.'),
+    tap_self: bool('The ability also costs {T}: tap that permanent too (it can\'t pay mana for its own ability).'),
+    tap: list('Only if the player said what they tapped.'),
+  }, ['cost']),
+  tool('player_permanent', "Record a change on the PLAYER's battlefield (their paper cards). add: something entered WITHOUT being cast: a land they played, a token, something put onto the battlefield (spells they cast go through player_cast, which taps their mana). remove: it left (died, exiled, bounced). update: tapped/untapped or a note.", {
     action: { type: 'string', enum: ['add', 'remove', 'update'] },
     name: str('Card name (for add) or name/id (for remove/update).'),
     id: str('Their permanent id (p12) for remove/update.'),
@@ -123,7 +146,7 @@ export const TOOLS = [
     count: num('For add: how many copies (tokens).'),
     token: bool('For add: it is a token.'),
   }, ['action']),
-  tool('player_info', "Record other public information about the player: hand size, cards in their graveyard/exile that didn't come from the battlefield (instants, sorceries, discards), or a free-form note.", {
+  tool('player_info', "Record other public information about the player: hand size, cards in their graveyard/exile that didn't come from the battlefield or a spell they cast (discards, mill), or a free-form note.", {
     hand_count: num('Cards in their hand now.'),
     graveyard_add: list('Card names that went to their graveyard.'),
     exile_add: list('Card names that went to their exile.'),
@@ -171,6 +194,8 @@ export async function runTool({ game, cards, rules, profile }, name, input) {
       return g.moveCard(input.card, input.to, { from: input.from, position: input.position, tapped: input.tapped, side: input.side });
     case 'set_tapped':
       return g.setTapped(input.cards, input.tapped, input.side);
+    case 'add_counters':
+      return g.addCounters(input.cards ?? input.card, input.kind, input.amount);
     case 'set_card_note':
       return g.setNote(input.card, input.note, input.side);
     case 'create_tokens':
@@ -197,6 +222,14 @@ export async function runTool({ game, cards, rules, profile }, name, input) {
       const text = input.action === 'add' ? cards.text(input.name) : '';
       return text ? `${result}. Oracle: ${text}` : result;
     }
+    case 'player_cast': {
+      await cards.lookup(input.card);
+      const result = g.playerCast(input.card, { from: input.from, tap: input.tap, x: input.x, cost: input.cost, free: input.free, targets: input.targets, resolvesTo: input.resolves_to, note: input.note });
+      const text = cards.text(input.card);
+      return text ? `${result} Oracle: ${text}` : result;
+    }
+    case 'player_pay':
+      return g.playerPay(input.cost, { forWhat: input.for, card: input.card, tapSelf: input.tap_self, tap: input.tap });
     case 'player_info':
       return g.playerInfo(input);
     case 'lookup_card': {

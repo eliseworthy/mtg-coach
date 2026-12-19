@@ -5,6 +5,7 @@
 //
 // Library order: index 0 is the top card.
 import { randomInt, randomUUID } from 'node:crypto';
+import { parseCost, manaOptions, planPayment, sourceSummary } from './mana.js';
 
 export function shuffle(arr) {
   for (let i = arr.length - 1; i > 0; i--) {
@@ -31,6 +32,22 @@ function emptySide(extra = {}) {
     commanderDamageTaken: {},
     ...extra,
   };
+}
+
+// "+1/+1", "-1/-1", "loyalty", or any other counter name, normalized.
+export function counterKind(kind) {
+  const k = String(kind || '').trim().toLowerCase().replace(/\s*counters?$/, '').trim();
+  if (!k) throw new Error('Say what kind of counter, e.g. "+1/+1", "-1/-1", "loyalty".');
+  if (/^\+?1\s*\/\s*\+?1$|^p1p1$|^plus ?one/.test(k)) return '+1/+1';
+  if (/^-1\s*\/\s*-1$|^m1m1$|^minus ?one/.test(k)) return '-1/-1';
+  return k;
+}
+
+// { '+1/+1': 3, loyalty: 4 } → "+1/+1 ×3, loyalty 4"
+export function countersText(ctr) {
+  return Object.entries(ctr || {})
+    .map(([k, n]) => (k === 'loyalty' ? `loyalty ${n}` : n > 1 ? `${k} ×${n}` : k))
+    .join(', ');
 }
 
 export class Game {
@@ -83,9 +100,9 @@ export class Game {
   }
 
   // The agent's most recent public play, shown big in the UI's card viewer.
-  spotlight(card, verb) {
+  spotlight(card, verb, extra = {}) {
     if (!card || card.token) return;
-    this.s.spotlight = { id: card.id, name: card.name, verb, turn: this.s.turn, seq: (this.s.spotlight?.seq || 0) + 1 };
+    this.s.spotlight = { id: card.id, name: card.name, verb, turn: this.s.turn, seq: (this.s.spotlight?.seq || 0) + 1, ...extra };
   }
 
   log(who, text) {
@@ -150,6 +167,7 @@ export class Game {
       delete c.tapped;
       delete c.enteredTurn;
       delete c.note;
+      delete c.counters;
     }
     const arr = this.s[side][zone];
     if (zone === 'library' && position === 'top') arr.unshift(c);
@@ -278,10 +296,19 @@ export class Game {
     const isPermanent = this.cards?.isType(card.name, 'instant') === false && this.cards?.isType(card.name, 'sorcery') === false;
     const dest = resolvesTo || (isPermanent ? 'battlefield' : 'graveyard');
     const extra = this.place('agent', dest === 'countered' ? 'graveyard' : dest, card);
-    this.spotlight(card, 'cast');
+    const theirTurn = this.s.active === 'human';
+    this.spotlight(card, 'cast', { spell: !isPermanent, theirTurn, targets });
+    if (!isPermanent) {
+      // Instants and sorceries don't stay on the table, so the UI keeps a
+      // short list of them to show the player.
+      const spells = (this.s.agent.recentSpells ||= []);
+      spells.push({ id: card.id, name: card.name, turn: this.s.turn, theirTurn, targets: targets || null, note: note || null, countered: dest === 'countered', seq: this.s.spotlight.seq });
+      if (spells.length > 8) spells.shift();
+    }
     const t = targets ? ` targeting ${targets}` : '';
     const msg = this.log('agent', `cast ${card.name}${tax}${t}${dest === 'countered' ? ' — it was countered' : ''}${note ? ` (${note})` : ''}`);
-    return [msg, `→ ${dest}${dest === 'battlefield' ? ` as ${card.id}` : ''}.`, extra, warnings.join('; ')].filter(Boolean).join(' ');
+    const say = !isPermanent && theirTurn ? `Tell ${this.s.playerName} you cast ${card.name} and what it did: they can't see it otherwise.` : '';
+    return [msg, `→ ${dest}${dest === 'battlefield' ? ` as ${card.id}` : ''}.`, extra, warnings.join('; '), say].filter(Boolean).join(' ');
   }
 
   activate(ref, { tapSelf = false, tap = [], description = '' } = {}) {
@@ -345,6 +372,50 @@ export class Game {
     if (i < 0) throw new Error(`"${ref}" isn't on ${SIDE_NAME[side]} battlefield.`);
     arr[i].note = note || undefined;
     return `${arr[i].name}: ${note || '(note cleared)'}`;
+  }
+
+  // Counters on permanents: { '+1/+1': 2, loyalty: 3, oil: 1 }. A negative
+  // amount removes them; +1/+1 and -1/-1 counters cancel out (rule 704.5q).
+  // With no side given, each card is found on whichever battlefield has it.
+  addCounters(refs, kind, amount = 1, side = null) {
+    const k = counterKind(kind);
+    const n = Math.trunc(Number(amount ?? 1));
+    if (!n) throw new Error('amount must be a whole number other than 0 (negative removes counters).');
+    const list = (Array.isArray(refs) ? refs : [refs]).filter(Boolean);
+    if (!list.length) throw new Error('Name at least one card id.');
+    const sides = side ? [this.side(side)] : ['agent', 'human'];
+    const done = list.map((ref) => {
+      const where = sides.find((sd) => this.indexOf(this.s[sd].battlefield, ref) >= 0);
+      if (!where) throw new Error(`"${ref}" isn't on ${side ? SIDE_NAME[this.side(side)] : 'either'} battlefield.`);
+      const c = this.s[where].battlefield[this.indexOf(this.s[where].battlefield, ref)];
+      const ctr = { ...(c.counters || {}) };
+      ctr[k] = (ctr[k] || 0) + n;
+      const cancel = Math.min(ctr['+1/+1'] || 0, ctr['-1/-1'] || 0);
+      if (cancel > 0) {
+        ctr['+1/+1'] -= cancel;
+        ctr['-1/-1'] -= cancel;
+      }
+      for (const key of Object.keys(ctr)) if (!(ctr[key] > 0)) delete ctr[key];
+      if (Object.keys(ctr).length) c.counters = ctr;
+      else delete c.counters;
+      const pt = this.currentPT(c);
+      if (where === 'agent') this.spotlight(c, 'added counters to'); // show it in the viewer
+      const sizeChanged = k === '+1/+1' || k === '-1/-1';
+      return `${c.name} (${c.id}): ${countersText(c.counters) || 'no counters'}${pt && sizeChanged ? `, now ${pt}` : ''}`;
+    });
+    return this.log(sides.length === 1 && sides[0] === 'human' ? 'player' : 'agent', `counters: ${done.join('; ')}`);
+  }
+
+  // Power/toughness with +1/+1 and -1/-1 counters applied, e.g. "5/5". Null
+  // for non-creatures or when the printed numbers aren't plain (like */*).
+  currentPT(c) {
+    if (!this.isCreature(c)) return null;
+    let p, t;
+    if (c.token) [, p, t] = (c.tokenText || '').match(/(\d+)\/(\d+)/) || [];
+    else ({ power: p, toughness: t } = this.cards?.stats?.(c.name) || {});
+    if (!/^\d+$/.test(p ?? '') || !/^\d+$/.test(t ?? '')) return null;
+    const d = (c.counters?.['+1/+1'] || 0) - (c.counters?.['-1/-1'] || 0);
+    return `${Number(p) + d}/${Number(t) + d}`;
   }
 
   createTokens({ name, text = '', power, toughness, count = 1, tapped = false }) {
@@ -465,6 +536,183 @@ export class Game {
     return d[commander] >= 21 ? `${life}. ${commander} has dealt ${d[commander]} commander damage — that's lethal.` : `${life}. Commander damage from ${commander}: ${d[commander]}/21.`;
   }
 
+  // ---------- mana ----------
+  // Colors of a side's commander(s), for Command Tower and friends.
+  commanderColors(side) {
+    const colors = new Set();
+    for (const z of ALL_ZONES) for (const c of this.s[side][z] || []) if (c.commander) for (const col of this.cards?.get(c.name)?.color_identity || []) colors.add(col);
+    return [...colors];
+  }
+
+  isLand(card) {
+    return this.cards?.isType(card.name, 'land') === true || /^(plains|island|swamp|mountain|forest|wastes)$/i.test(card.name);
+  }
+
+  // What a side could tap for mana right now: [{ id, name, options, creature }].
+  manaSources(side, { exclude = [], only = null } = {}) {
+    const other = side === 'human' ? 'agent' : 'human';
+    const ctx = {
+      cards: this.cards,
+      identity: this.commanderColors(side),
+      // Exotic Orchard: whatever the other side's lands could make.
+      opponentColors: () => [...new Set(this.s[other].battlefield.filter((c) => this.isLand(c)).flatMap((c) => (manaOptions(c, { cards: this.cards }) || []).flatMap((o) => o.units.flat())))].filter((c) => c !== 'C'),
+    };
+    const out = { sources: [], unknown: [], tapped: 0 };
+    for (const c of this.s[side].battlefield) {
+      if (exclude.includes(c.id) || (only && !only.includes(c.id))) continue;
+      let options = manaOptions(c, ctx);
+      if (options === null) {
+        // A card we can't look up. If the player says they tapped it, believe them.
+        if (only) options = [{ units: [['W', 'U', 'B', 'R', 'G', 'C']], tap: true, caveat: "couldn't read its text" }];
+        else {
+          out.unknown.push(c.name);
+          continue;
+        }
+      }
+      if (!options.length) continue;
+      const creature = this.isCreature(c);
+      // Tapped, or a creature that just arrived: only abilities without {T} still work.
+      if (c.tapped || (creature && this.isSick(c))) {
+        if (c.tapped) out.tapped++;
+        options = options.filter((o) => o.tap === false);
+        if (!options.length) continue;
+      }
+      out.sources.push({ id: c.id, name: c.name, options, creature });
+    }
+    return out;
+  }
+
+  // "Untapped mana: 5 — Plains {W}, Sol Ring {C}{C}, …" for the snapshots.
+  manaLine(side) {
+    const pool = this.manaSources(side);
+    if (!pool.sources.length && !pool.tapped) return null;
+    const n = pool.sources.reduce((k, src) => k + Math.max(...src.options.map((o) => o.units.length)), 0);
+    const list = pool.sources.map(sourceSummary).join(', ');
+    return `  Untapped mana: ${n}${n ? ` — ${list}` : ''}${pool.tapped ? ` (${pool.tapped} source${pool.tapped > 1 ? 's' : ''} tapped)` : ''}`;
+  }
+
+  // The printed mana cost of a card, or of the face being cast ("Fire // Ice").
+  printedCost(name) {
+    const c = this.cards?.get(name);
+    if (!c) return null;
+    const face = c.faces?.find((f) => f.name.toLowerCase() === String(name).toLowerCase().trim());
+    return face ? face.mana_cost || '' : String(c.mana_cost || '').split(' // ')[0];
+  }
+
+  // The player pays `costStr`: pick their sources (or use the ones they
+  // named), tap them, or throw an error that says what's missing.
+  payForPlayer(costStr, { tap, x, tax = 0, what = 'that', exclude = [] } = {}) {
+    const h = this.s.human;
+    const who = this.s.playerName;
+    const cost = parseCost(costStr);
+    if (cost.x && (x === undefined || x === null)) throw new Error(`${what} has X in its cost (${costStr}). Ask ${who} what X is, then pass x.`);
+    let only = null;
+    if (tap?.length) {
+      only = tap.map((ref) => {
+        const i = this.indexOf(h.battlefield, ref);
+        if (i < 0) throw new Error(`"${ref}" isn't on ${who}'s battlefield in your record. It has: ${this.describeZone('human', 'battlefield')}`);
+        const c = h.battlefield[i];
+        if (c.tapped) throw new Error(`${c.name} (${c.id}) is already tapped in your record. If that's wrong, untap it with player_permanent update, then try again.`);
+        return c.id;
+      });
+    }
+    const pool = this.manaSources('human', { exclude, only });
+    const plan = planPayment(cost, pool.sources, { x: x || 0, tax });
+    const full = `${costStr || '{0}'}${tax ? ` plus {${tax}} commander tax` : ''}${cost.x ? ` with X=${x}` : ''}`;
+    if (!plan.ok) {
+      const have = pool.sources.length ? pool.sources.map(sourceSummary).join(', ') : 'none';
+      const scope = only ? 'The sources they named make' : 'Their untapped mana in your record';
+      const unread = pool.unknown.length ? ` Couldn't read: ${pool.unknown.join(', ')}.` : '';
+      throw new Error(
+        `${who} can't pay for ${what}: it costs ${full}, and ${plan.reason}. ${scope}: ${have}${pool.tapped ? ` (${pool.tapped} more already tapped)` : ''}.${unread} ` +
+          `Tell ${who} they don't have enough mana for it and don't record the spell. If your record is wrong (a land you never recorded, something that should be untapped), fix it with player_permanent and try again. If the cost is reduced or different, pass cost; if it's free, pass free=true.`,
+      );
+    }
+    const notes = [];
+    for (const t of plan.taps) {
+      const i = h.battlefield.findIndex((c) => c.id === t.id);
+      if (t.sacrifice) {
+        const gone = this.place('human', 'graveyard', h.battlefield.splice(i, 1)[0]);
+        notes.push(gone || `${t.name} was sacrificed`);
+      } else h.battlefield[i].tapped = true;
+      if (t.pain) notes.push(`${t.name} deals 1 damage to them for colored mana`);
+      if (t.caveat) notes.push(`assumed ${t.name}'s mana works for this (${t.caveat})`);
+    }
+    if (plan.life) {
+      this.changeLife('player', -plan.life, 'paid Phyrexian mana with life');
+      notes.push(`paid ${plan.life} life for Phyrexian mana`);
+    }
+    if (plan.floating) notes.push(`${plan.floating} mana left over`);
+    const tapped = plan.taps.map((t) => `${t.name} ${t.mana}`).join(', ');
+    return { tapped, notes, full };
+  }
+
+  // The player casts a spell: pay for it, then put it where it goes.
+  playerCast(name, { from, tap, x, cost, free = false, resolvesTo, targets, note } = {}) {
+    const h = this.s.human;
+    const who = this.s.playerName;
+    if (!name) throw new Error('card is required.');
+    const known = this.cards?.get(name);
+    const face = known?.faces?.find((f) => f.name.toLowerCase() === String(name).toLowerCase().trim());
+    const cardName = face?.name || known?.name || String(name).trim();
+    if (this.cards?.isType(cardName, 'land') === true) throw new Error(`${cardName} is a land: lands are played, not cast. Record it with player_permanent add.`);
+    const inCommand = this.indexOf(h.command, name);
+    if (!from && inCommand < 0) {
+      // Their commander, but not in the command zone: it can't be in their hand.
+      for (const z of ['battlefield', 'graveyard', 'exile']) {
+        const c = h[z].find((x) => x.commander && x.name.toLowerCase() === cardName.toLowerCase());
+        if (c) throw new Error(`${c.name} is ${who}'s commander and it's ${z === 'battlefield' ? 'on the battlefield' : `in their ${z}`} (${c.id}), not the command zone. If they're casting it from there, pass from.`);
+      }
+    }
+    from = from || (inCommand >= 0 ? 'command' : 'hand');
+    let card = null;
+    if (from === 'command') {
+      if (inCommand < 0) throw new Error(`${name} isn't in ${who}'s command zone. Command zone: ${this.describeZone('human', 'command')}`);
+      card = h.command[inCommand];
+    } else if (['graveyard', 'exile'].includes(from)) {
+      const i = this.indexOf(h[from], name);
+      if (i >= 0) card = h[from][i];
+    }
+    const printed = this.printedCost(cardName);
+    if (!free && cost === undefined && printed === null) throw new Error(`I don't know ${cardName}'s mana cost. Call lookup_card first, or pass cost.`);
+    const tax = card?.commander ? this.commanderTax('human', card.name) : 0;
+    let paid = 'without paying its mana cost';
+    let notes = [];
+    if (!free) {
+      const r = this.payForPlayer(cost ?? printed, { tap, x, tax, what: cardName });
+      paid = r.tapped ? `paid ${r.full}: tapped ${r.tapped}` : `paid ${r.full}`;
+      notes = r.notes;
+    }
+    if (card) this.take('human', from, card.id);
+    const c = card || this.mk(cardName, 'p');
+    if (card?.commander) h.commanderCasts[card.name] = (h.commanderCasts[card.name] || 0) + 1;
+    const isPermanent = this.cards?.isType(cardName, 'instant') !== true && this.cards?.isType(cardName, 'sorcery') !== true;
+    const dest = resolvesTo || (isPermanent ? 'battlefield' : from === 'graveyard' ? 'exile' : 'graveyard');
+    const extra = this.place('human', dest === 'countered' ? 'graveyard' : dest, c);
+    if (from === 'hand' && typeof h.handCount === 'number') h.handCount = Math.max(0, h.handCount - 1);
+    const t = targets ? ` targeting ${targets}` : '';
+    const msg = this.log('player', `cast ${cardName}${t}${dest === 'countered' ? ' — it was countered' : ''}${note ? ` (${note})` : ''}; ${paid}`);
+    return [`${msg}.`, `→ ${dest}${dest === 'battlefield' ? ` as ${c.id}` : ''}.`, extra, notes.length ? `Note: ${notes.join('; ')}.` : ''].filter(Boolean).join(' ');
+  }
+
+  // The player pays mana for an ability, a ward cost, a tax…
+  playerPay(costStr, { forWhat, card, tapSelf = false, tap } = {}) {
+    const h = this.s.human;
+    let self = null;
+    if (card) {
+      const i = this.indexOf(h.battlefield, card);
+      if (i < 0) throw new Error(`"${card}" isn't on ${this.s.playerName}'s battlefield. It has: ${this.describeZone('human', 'battlefield')}`);
+      self = h.battlefield[i];
+      if (tapSelf && self.tapped) throw new Error(`${self.name} is already tapped.`);
+      if (tapSelf && this.isSick(self)) throw new Error(`${self.name} came in this turn, so it can't use {T} abilities yet.`);
+    }
+    const what = forWhat || (self ? `${self.name}'s ability` : 'that');
+    const r = this.payForPlayer(costStr, { tap, what, exclude: tapSelf && self ? [self.id] : [] });
+    if (tapSelf && self) self.tapped = true;
+    const msg = this.log('player', `paid ${r.full} for ${what}${r.tapped ? `: tapped ${r.tapped}` : ''}${tapSelf && self ? ` and ${self.name}` : ''}`);
+    return [`${msg}.`, r.notes.length ? `Note: ${r.notes.join('; ')}.` : ''].filter(Boolean).join(' ');
+  }
+
   // ---------- the player's (paper) side ----------
   playerPermanent({ action, name, id, to = 'graveyard', tapped, note, count = 1, token = false }) {
     const h = this.s.human;
@@ -551,14 +799,18 @@ export class Game {
       `  Hand (private, shown only to you):\n${hand}`,
       this.zoneBlock('Command zone', h.command),
       this.zoneBlock('Battlefield', h.battlefield, { sick: true }),
+      this.manaLine('human'),
       this.zoneBlock('Graveyard', h.graveyard, { namesOnly: true }),
       `OPPONENT (${a.deckName}): life ${a.life} | hand ${a.hand.length} cards (hidden) | library ${a.library.length} | commander tax: ${tax('agent')}`,
       this.zoneBlock('Command zone', a.command),
       this.zoneBlock('Battlefield', a.battlefield, { sick: true }),
+      this.manaLine('agent'),
       this.zoneBlock('Graveyard', a.graveyard, { namesOnly: true }),
       this.zoneBlock('Exile', a.exile, { namesOnly: true }),
       `Recent log:\n${recent}`,
-    ].join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
   }
 
   endGame(winner, summary) {
@@ -602,6 +854,10 @@ export class Game {
     if (card.tapped) flags.push('tapped');
     if (sick && this.isSick(card)) flags.push('summoning sick');
     if (card.token) flags.push(`token${card.tokenText ? `: ${card.tokenText}` : ''}`);
+    if (card.counters) {
+      const pt = card.counters['+1/+1'] || card.counters['-1/-1'] ? this.currentPT(card) : null;
+      flags.push(`counters: ${countersText(card.counters)}${pt ? `, now ${pt}` : ''}`);
+    }
     if (card.note) flags.push(card.note);
     if (flags.length) bits.push(`(${flags.join('; ')})`);
     const text = withText && !card.token ? this.cards?.text(card.name) : '';
@@ -635,12 +891,14 @@ export class Game {
       `YOU (agent, ${a.deckName}): life ${a.life} | hand ${a.hand.length} | library ${a.library.length} | commander tax: ${tax('agent')} | commander damage taken: ${cmdDmg('agent')}`,
       this.zoneBlock('Command zone', a.command),
       this.zoneBlock('Battlefield', a.battlefield, { sick: true }),
+      this.manaLine('agent'),
       this.zoneBlock('Hand (hidden from the player)', a.hand),
       this.zoneBlock('Graveyard', a.graveyard, { namesOnly: true }),
       this.zoneBlock('Exile', a.exile, { namesOnly: true }),
       `${s.playerName.toUpperCase()} (paper cards, as reported): life ${h.life} | hand ${h.handCount ?? '?'} | commander tax: ${tax('human')} | commander damage taken: ${cmdDmg('human')}`,
       this.zoneBlock('Command zone', h.command),
       this.zoneBlock('Battlefield', h.battlefield, { sick: true }),
+      this.manaLine('human'),
       this.zoneBlock('Graveyard', h.graveyard, { namesOnly: true }),
       this.zoneBlock('Exile', h.exile, { namesOnly: true }),
       `Recent log:\n${recent}`,
@@ -658,6 +916,11 @@ export class Game {
       name: c.name,
       tapped: !!c.tapped,
       note: c.note,
+      counters: c.counters,
+      pt: c.counters?.['+1/+1'] || c.counters?.['-1/-1'] ? this.currentPT(c) : null,
+      size: this.currentPT(c), // creatures: power/toughness right now
+      oracle: c.token ? c.tokenText || '' : this.cards?.oracle?.(c.name) || '', // for learning mode
+      keywords: c.token ? [] : this.cards?.keywords?.(c.name) || [],
       token: !!c.token,
       tokenText: c.tokenText,
       sick: this.isSick(c),
@@ -676,6 +939,13 @@ export class Game {
       command: x.command.map((c) => ({ ...pub(c), tax: this.commanderTax(isAgent ? 'agent' : 'human', c.name) })),
       commanderDamageTaken: x.commanderDamageTaken,
       hand: isAgent && reveal ? x.hand.map(pub) : undefined,
+      openMana: (() => {
+        const pool = this.manaSources(isAgent ? 'agent' : 'human');
+        return pool.sources.reduce((k, src) => k + Math.max(...src.options.map((o) => o.units.length)), 0);
+      })(),
+      recentSpells: isAgent
+        ? (x.recentSpells || []).map((sp) => ({ ...sp, image: this.cards?.image(sp.name) || null, text: this.cards?.text(sp.name, 600) || '' }))
+        : undefined,
       privateHand: isAgent ? undefined : (x.privateHand || []).map((n, i) => ({ id: `h${i}`, name: n, image: this.cards?.image(n) || null, text: this.cards?.text(n, 400) || '' })),
     });
     return {

@@ -1,3 +1,5 @@
+import { explain, combatTags } from './learning.js';
+
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 
@@ -7,6 +9,7 @@ const store = {
 };
 
 let passcode = store.get('passcode') || '';
+let learning = store.get('learning') === '1'; // learning mode: what cards' abilities mean
 let view = null;
 let waiting = false;
 
@@ -124,11 +127,25 @@ $('#setupForm').addEventListener('submit', async (e) => {
 });
 
 // ---------- table ----------
-function chip(c, { cmd = false } = {}) {
+// Counter badges (+1/+1 ×2, loyalty 4, oil…) and the current size of a
+// creature whose +1/+1 or -1/-1 counters changed it.
+const ctrKind = (k) => (k === '+1/+1' ? 'plus' : k === '-1/-1' ? 'minus' : k === 'loyalty' ? 'loyalty' : 'other');
+const ctrLabel = (k, n) => (k === 'loyalty' ? `loyalty ${n}` : n > 1 ? `${k} ×${n}` : k);
+function counterBadges(c) {
+  const list = Object.entries(c?.counters || {});
+  if (!list.length && !c?.pt) return '';
+  const badges = list.map(([k, n]) => `<span class="ctr ${ctrKind(k)}">${esc(ctrLabel(k, n))}</span>`).join('');
+  return `<span class="counters">${badges}${c.pt ? `<span class="pt" title="Power/toughness with counters">${esc(c.pt)}</span>` : ''}</span>`;
+}
+
+function chip(c, { cmd = false, tags = false } = {}) {
   const cls = ['chip', c.tapped && 'tapped', c.sick && 'sick', c.token && 'token', cmd && 'cmd'].filter(Boolean).join(' ');
-  const title = [c.id, c.text, c.sick ? 'Summoning sick' : ''].filter(Boolean).join('\n');
+  const ctrText = Object.entries(c.counters || {}).map(([k, n]) => ctrLabel(k, n)).join(', ');
+  const title = [c.id, c.text, ctrText && `Counters: ${ctrText}${c.pt ? ` (now ${c.pt})` : ''}`, c.sick ? 'Summoning sick' : ''].filter(Boolean).join('\n');
   const tax = cmd && c.tax ? ` <small>(+${c.tax})</small>` : '';
-  return `<span class="${cls}" data-id="${esc(c.id)}" title="${esc(title)}">${esc(c.name)}${tax}${c.note ? `<span class="note">${esc(c.note)}</span>` : ''}</span>`;
+  const combat = tags && learning ? combatTags(c) : [];
+  const tagLine = combat.length ? `<span class="tags">${combat.map(esc).join(' · ')}</span>` : '';
+  return `<span class="${cls}" data-id="${esc(c.id)}" title="${esc(title)}">${esc(c.name)}${tax}${counterBadges(c)}${tagLine}${c.note ? `<span class="note">${esc(c.note)}</span>` : ''}</span>`;
 }
 
 function zone(label, cards, opts) {
@@ -141,7 +158,7 @@ function zones(side) {
   const other = side.battlefield.filter((c) => !lands.includes(c));
   const html = [
     zone('Command zone', side.command, { cmd: true }),
-    zone('Battlefield', other),
+    zone('Battlefield', other, { tags: true }),
     zone('Lands', lands),
     zone('Graveyard', side.graveyard),
     zone('Exile', side.exile),
@@ -168,7 +185,8 @@ function render(v) {
   $('#agentLife').textContent = a.life;
   $('#agentLife').classList.toggle('low', a.life <= 10);
   const cmdDmg = (d) => Object.entries(d || {}).map(([n, k]) => `${esc(n)}: ${k}/21`).join(', ');
-  $('#agentCounts').innerHTML = [`Hand ${a.handCount}`, `Library ${a.libraryCount}`, cmdDmg(a.commanderDamageTaken) && `Cmdr dmg ${cmdDmg(a.commanderDamageTaken)}`, v.active === 'agent' && (v.landPlayed ? 'Land played' : 'Land available')].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
+  $('#agentCounts').innerHTML = [`Hand ${a.handCount}`, `Library ${a.libraryCount}`, `Mana open ${a.openMana ?? 0}`, cmdDmg(a.commanderDamageTaken) && `Cmdr dmg ${cmdDmg(a.commanderDamageTaken)}`, v.active === 'agent' && (v.landPlayed ? 'Land played' : 'Land available')].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
+  $('#agentSpells').innerHTML = spellStrip(v);
   $('#agentZones').innerHTML = zones(a);
   $('#agentHand').innerHTML = a.hand ? zone('Hand (hidden from you)', a.hand) : '';
 
@@ -176,15 +194,89 @@ function render(v) {
   $('#humanDeckName').textContent = h.deckName || '';
   $('#humanLife').textContent = h.life;
   $('#humanLife').classList.toggle('low', h.life <= 10);
-  $('#humanCounts').innerHTML = [`Hand ${h.handCount ?? '?'}`, cmdDmg(h.commanderDamageTaken) && `Cmdr dmg ${cmdDmg(h.commanderDamageTaken)}`].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
+  $('#humanCounts').innerHTML = [`Hand ${h.handCount ?? '?'}`, `Mana open ${h.openMana ?? 0}`, cmdDmg(h.commanderDamageTaken) && `Cmdr dmg ${cmdDmg(h.commanderDamageTaken)}`].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
   $('#humanZones').innerHTML = zones(h);
   renderHand(v);
 
   $('#log').innerHTML = v.log.map((l) => `<li>T${l.turn} ${esc(l.who)}: ${esc(l.text)}</li>`).join('');
+  revealSpells(v);
   renderViewer();
   renderTranscript();
   speakNew(v);
 }
+
+// ---------- your opponent's instants and sorceries ----------
+// They go straight to the graveyard, so they get their own strip (this turn
+// and last) and a moment center stage when they're cast.
+function spellLine(sp, v = view) {
+  const when = sp.theirTurn ? 'on your turn' : sp.turn === v.turn ? 'this turn' : `turn ${sp.turn}`;
+  return [when, sp.targets && `targeting ${sp.targets}`, sp.countered && 'countered'].filter(Boolean).join(', ');
+}
+
+function spellStrip(v) {
+  const recent = (v.agent.recentSpells || []).filter((sp) => sp.turn >= v.turn - 1).slice(-4).reverse();
+  if (!recent.length) return '';
+  const cards = recent
+    .map((sp) => {
+      const label = `${sp.name}: ${spellLine(sp, v)}`;
+      const face = sp.image ? `<img src="${esc(sp.image)}" alt="" loading="lazy">` : `<span class="spell-name">${esc(sp.name)}</span>`;
+      return `<button type="button" class="spell${sp.theirTurn ? ' theirs' : ''}" data-spell="${esc(sp.id)}" title="${esc(label)}" aria-label="${esc(label)}">${face}<span class="when">${esc(sp.theirTurn ? 'your turn' : `T${sp.turn}`)}</span></button>`;
+    })
+    .join('');
+  return `<div class="zone spells-zone"><h4>Spells cast <span class="n">${recent.length}</span></h4><div class="spell-row">${cards}</div></div>`;
+}
+
+let revealSeq = null;
+let revealGame = null;
+let revealTimer = null;
+function revealSpells(v) {
+  const spells = v.agent.recentSpells || [];
+  const top = spells.length ? spells[spells.length - 1].seq : 0;
+  if (revealGame !== v.id || revealSeq === null) {
+    revealGame = v.id; // on page load, don't replay old spells
+    revealSeq = top;
+    return;
+  }
+  const fresh = spells.filter((sp) => sp.seq > revealSeq);
+  revealSeq = Math.max(revealSeq, top);
+  if (fresh.length) showReveal(fresh.slice(-3), v);
+}
+
+function showReveal(list, v) {
+  const el = $('#spellReveal');
+  const opp = esc(opponentName(v));
+  const names = list.map((sp) => esc(sp.name)).join(' and ');
+  const detail = list.length === 1 ? spellLine(list[0], v) : list.some((sp) => sp.theirTurn) ? 'on your turn' : '';
+  const card = (sp) => (sp.image
+    ? `<img src="${esc(sp.image.replace('/normal/', '/large/'))}" alt="${esc(sp.name)}" onerror="this.onerror=null;this.src='${esc(sp.image)}'">`
+    : `<div class="reveal-text"><strong>${esc(sp.name)}</strong>${esc(sp.text || '')}</div>`);
+  el.innerHTML = `<div class="reveal-inner">
+      <p class="reveal-head">${opp} cast <strong>${names}</strong></p>
+      ${detail ? `<p class="reveal-sub">${esc(detail[0].toUpperCase() + detail.slice(1))}</p>` : ''}
+      <div class="reveal-cards n${list.length}">${list.map(card).join('')}</div>
+      <p class="reveal-hint">Click anywhere or press Esc to close</p>
+    </div>`;
+  el.classList.remove('hidden');
+  el.classList.remove('show');
+  void el.offsetWidth; // restart the entrance
+  el.classList.add('show');
+  armRevealTimer();
+}
+function armRevealTimer() {
+  clearTimeout(revealTimer);
+  revealTimer = setTimeout(hideReveal, 9000);
+}
+function hideReveal() {
+  clearTimeout(revealTimer);
+  $('#spellReveal').classList.add('hidden');
+  $('#spellReveal').classList.remove('show');
+}
+$('#spellReveal').addEventListener('click', hideReveal);
+$('#spellReveal').addEventListener('mouseenter', () => clearTimeout(revealTimer));
+$('#spellReveal').addEventListener('mouseleave', armRevealTimer);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#spellReveal').classList.contains('hidden')) hideReveal();
+});
 
 // ---------- your hand (private coach) ----------
 let deckListFor = null;
@@ -327,12 +419,16 @@ function renderViewer() {
   }
   if (!card && spot) {
     card = spot;
-    caption = `${esc(opponentName())} ${esc(spot.verb)} <strong>${esc(spot.name)}</strong> on turn ${spot.turn}`;
+    const when = spot.theirTurn ? 'on your turn' : `on turn ${spot.turn}`;
+    caption = `${esc(opponentName())} ${esc(spot.verb)} <strong>${esc(spot.name)}</strong> ${when}${spot.targets ? `, targeting ${esc(spot.targets)}` : ''}`;
   }
 
   $('#viewer').classList.remove('hidden');
-  for (const el of $$('.chip.viewing')) el.classList.remove('viewing');
+  for (const el of $$('.chip.viewing, .spell.viewing')) el.classList.remove('viewing');
   if (!card) {
+    $('#viewerCounters').innerHTML = '';
+    renderLearn(null);
+    hideZoom();
     $('#viewerCaption').innerHTML = '';
     $('#viewerImg').classList.add('hidden');
     $('#viewerText').classList.remove('hidden');
@@ -341,10 +437,13 @@ function renderViewer() {
     $('#viewerBack').classList.add('hidden');
     return;
   }
-  $$(`.chip[data-id="${card.id}"]`).forEach((el) => el.classList.add('viewing'));
+  $$(`.chip[data-id="${card.id}"], .spell[data-spell="${card.id}"]`).forEach((el) => el.classList.add('viewing'));
 
   $('#viewerText').classList.remove('is-empty');
   $('#viewerCaption').innerHTML = caption;
+  const live = boardCards(v).find((c) => c.id === card.id);
+  $('#viewerCounters').innerHTML = card.image ? counterBadges(live) : '';
+  renderLearn(live || card);
   const img = $('#viewerImg');
   const text = $('#viewerText');
   if (card.image) {
@@ -364,15 +463,90 @@ function renderViewer() {
   } else {
     img.classList.add('hidden');
     text.classList.remove('hidden');
-    text.innerHTML = `<div class="vt-name">${esc(card.name)}</div><div>${fmt(card.text || card.tokenText || 'No card text available.')}</div>`;
+    text.innerHTML = `<div class="vt-name">${esc(card.name)}</div><div>${fmt(card.text || card.tokenText || 'No card text available.')}${counterBadges(live)}</div>`;
+    hideZoom();
   }
+  if (zoom.classList.contains('show')) showZoom(); // keep the big view in step
   $('#viewerBack').classList.toggle('hidden', !(pinnedId && spot));
 }
 
+// Learning mode: beside the card in the viewer, what its keywords and
+// always-on abilities mean, what's true of it right now (tapped, arrived this
+// turn, its size with counters), and what it does when it attacks or blocks.
+function renderLearn(card) {
+  const panel = $('#viewerLearn');
+  const on = learning && !!card;
+  $('#viewer').classList.toggle('learning', on);
+  panel.classList.toggle('hidden', !on);
+  if (!on) return;
+  const e = explain(card);
+  const list = (items) => `<ul>${items.join('')}</ul>`;
+  const sections = [];
+  if (e.now.length) sections.push(`<h4>Right now</h4>${list(e.now.map((t) => `<li>${fmt(t)}</li>`))}`);
+  if (e.keywords.length) {
+    sections.push(`<h4>Keywords</h4><dl>${e.keywords.map((k) => `<dt class="${k.combat ? 'combat' : ''}">${fmt(k.label)}</dt><dd>${fmt(k.meaning)}</dd>`).join('')}</dl>`);
+  }
+  if (e.always.length) sections.push(`<h4>Always on</h4>${list(e.always.map((a) => `<li class="${a.combat ? 'combat' : ''}">${fmt(a.text)}</li>`))}`);
+  if (e.inCombat.length) sections.push(`<h4>When it attacks or blocks</h4>${list(e.inCombat.map((t) => `<li class="combat">${fmt(t)}</li>`))}`);
+  if (e.spell && e.effect.length) sections.push(`<h4>What it does</h4>${list(e.effect.map((t) => `<li>${fmt(t)}</li>`))}`);
+  if (!sections.length) sections.push(`<p class="learn-none">No keywords or always-on abilities: ${card.oracle ? 'everything it does is in its activated or triggered abilities.' : 'what you see is what it does.'}</p>`);
+  panel.innerHTML = sections.join('');
+}
+
+$('#learnToggle').addEventListener('click', () => {
+  learning = !learning;
+  store.set('learning', learning ? '1' : '0');
+  renderLearnToggle();
+  if (view) render(view);
+});
+function renderLearnToggle() {
+  const b = $('#learnToggle');
+  b.innerHTML = 'Learning<span class="long"> mode</span>';
+  b.classList.toggle('off', !learning);
+  b.setAttribute('aria-pressed', String(learning));
+}
+renderLearnToggle();
+
+// Hover the card in the viewer to see it big: Scryfall's sharper "large"
+// scan, beside the viewer (or centered when there's no room).
+const zoom = $('#cardZoom');
+const zoomImg = zoom.querySelector('img');
+function showZoom() {
+  const img = $('#viewerImg');
+  if (img.classList.contains('hidden') || !img.getAttribute('src')) return hideZoom();
+  const big = img.src.replace('/normal/', '/large/');
+  if (zoomImg.dataset.src !== big) {
+    zoomImg.dataset.src = big;
+    zoomImg.onerror = () => {
+      zoomImg.onerror = null;
+      zoomImg.src = img.src; // no large scan: the normal one, bigger
+    };
+    zoomImg.src = big;
+    zoomImg.alt = img.alt;
+  }
+  zoom.querySelector('.zoom-counters').innerHTML = $('#viewerCounters').innerHTML;
+  const h = Math.min(innerHeight * 0.9, 936);
+  const w = (h * 488) / 680;
+  const r = img.getBoundingClientRect();
+  let left = r.left - w - 24;
+  if (left < 12) left = Math.max(12, (innerWidth - w) / 2);
+  Object.assign(zoom.style, { width: `${w}px`, height: `${h}px`, left: `${left}px`, top: `${(innerHeight - h) / 2}px` });
+  zoom.classList.add('show');
+}
+function hideZoom() {
+  zoom.classList.remove('show');
+}
+if (matchMedia('(hover: hover)').matches) {
+  $('#viewerImg').addEventListener('mouseenter', showZoom);
+  $('#viewerImg').addEventListener('mouseleave', hideZoom);
+  addEventListener('scroll', hideZoom, { passive: true });
+  addEventListener('resize', hideZoom);
+}
+
 $('.board-col').addEventListener('click', (e) => {
-  const chipEl = e.target.closest('.chip[data-id]');
+  const chipEl = e.target.closest('.chip[data-id], .spell[data-spell]');
   if (!chipEl || !view) return;
-  pinnedId = chipEl.dataset.id;
+  pinnedId = chipEl.dataset.id || chipEl.dataset.spell;
   renderViewer();
   if (window.matchMedia('(max-width: 860px)').matches) $('#viewer').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 });
