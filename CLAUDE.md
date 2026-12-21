@@ -2,7 +2,7 @@
 
 ## What this is
 A Magic: The Gathering 1v1 Commander opponent and coach for a human who plays paper cards. The opponent ("the Opponent", no character name) plays a real decklist through the engine, coaches the player, and remembers their habits across games. Two front ends share the engine:
-- **The web app**: the table in a browser, voice, a private coach, Google sign-in, per-player profiles, and spending limits. The owner pays for Claude (Sonnet 5.5) and asks for donations. Hosted on **Cloudflare** (Worker + Durable Objects + D1 + R2); the same app also runs under Node (`server.js`) with files in `data/`.
+- **The web app**: the table in a browser, voice, a private coach, Google sign-in, per-player profiles, spending limits and bug reports. It's free to play: the owner pays for Claude (Sonnet 5.5), within daily and monthly limits, and there's no donation or payment ask anywhere. Hosted on **Cloudflare** (Worker + Durable Objects + D1 + R2); the same app also runs under Node (`server.js`) with files in `data/`.
 - **The MCP server** (`src/mcp.js`): Claude itself is the Opponent in the Claude desktop app or any MCP client. Files in `data/`.
 It started as a Fly.io Hacksgiving 2026 entry (second place).
 
@@ -12,7 +12,7 @@ It started as a Fly.io Hacksgiving 2026 entry (second place).
 - Never put API keys in code, in `wrangler.jsonc`, or in anything sent to the browser. On Cloudflare they're secrets (`wrangler secret put`).
 - D1 limits: statements ≤ 100 KB, ≤ 100 bound parameters, rows ≤ 2 MB. Games are stored gzipped (base64) in `games.state`.
 - The Opponent has no name or persona from outside IP. Personalities are original (`friendly`, `weird_uncle`, `focused`).
-- Wizards' Fan Content Policy: the app stays free to play; donations can't unlock anything; keep the Fan Content notice on the sign-in page, privacy page and README.
+- Wizards' Fan Content Policy: the app stays free to play; keep the Fan Content notice on the sign-in page, privacy page and README.
 - MCP server: stdout belongs to the protocol. Write logs with `console.error`.
 
 ## Web app architecture
@@ -22,9 +22,10 @@ It started as a Fly.io Hacksgiving 2026 entry (second place).
 - `server.js` (Node): the same app with `FileStore`, seats in a Map, background work run in-process, static files from `public/`.
 - `src/storage/d1.js` and `src/storage/files.js`: the same async interface (users, profiles, games, current game, decks, usage ledger; D1 also cards, meta, R2 blobs). Tables: `migrations/`. Pre-accounts data is filed under `legacy` (D1) or `data/` itself (files) and moves to the first admin who signs in.
 - `src/auth.js`: Google OpenID Connect (authorization code + PKCE, state and nonce in a short-lived signed cookie) and HMAC-signed session cookies (`SESSION_SECRET`, or a key kept in D1 `meta` / `data/session-secret`).
-- `src/users.js`: `Users` (sign-in, admins from `ADMIN_EMAILS`), `gameSummary`, `playerStats`. `src/usage.js`: prices (Claude per model, speech per character, listening per minute) and limits (`DAILY_GAMES`, `DAILY_USER_USD`, `MONTHLY_BUDGET_USD`, `MONTHLY_HARD_CAP_USD`); admins are unlimited; over a limit → 429 with `limit` and `donateUrl`.
+- `src/users.js`: `Users` (sign-in, admins from `ADMIN_EMAILS`), `gameSummary`, `playerStats`. `src/usage.js`: prices (Claude per model, speech per character, listening per minute) and limits (`DAILY_GAMES`, `DAILY_USER_USD`, `MONTHLY_BUDGET_USD`, `MONTHLY_HARD_CAP_USD`); admins are unlimited; over a limit → 429 with `limit`.
+- `src/bugs.js` builds a bug report: the player's words, `meta` (decks, round, browser, settings; shown in the admin list) and `details` (last 30 messages, last 60 log lines, the Opponent's snapshot, the private hand, the page's last errors; read one at a time). Routes: `POST /api/bug-reports` (any signed-in player, 20 a day, works over limits and mid-turn), `GET /api/admin/bug-reports[/one]`, `POST /api/admin/bug-reports/status` (`new`/`done`). Table `bug_reports` (migration 0002) or `data/bug-reports.json`; deleted with the account.
 - `src/agent.js`: the opponent's loop. Each player message is two blocks: their words, then a `<game_state>` snapshot. Older snapshots are dropped. History is a window that moves in steps of 24 messages. Cache points: last turn's words, this turn's words, the end of the request (the system prompt has the 4th). Thinking from earlier turns is dropped; the current turn's is kept unchanged.
-- `public/`: `app.js` (the table), `account.js` (sign-in screen, profile tabs, limit notice), `api.js` (fetch helpers), `learning.js`; `_headers` sets security headers on Cloudflare.
+- `public/`: `app.js` (the table), `account.js` (sign-in screen, profile tabs incl. the admin's Bug reports, limit notice), `bugs.js` (the Report a bug button and form), `api.js` (fetch helpers, and the page's last 10 errors for reports), `learning.js`; `_headers` sets security headers on Cloudflare.
 
 ## Shared
 - `src/game.js` is the source of truth for the Opponent's cards (internally the `agent` side). The player's side (`human`) is whatever they've reported. Library index 0 is the top card. Card ids: `c…` for the Opponent's, `p…` for the player's, `t…` for tokens. In tool schemas the Opponent's side is `you`.

@@ -25,6 +25,7 @@ There are two ways to run it:
 - **Learning mode** explains keywords and always-on abilities in plain English, and tags creatures with what matters in combat.
 - **Get rulings with rule numbers**, from the Comprehensive Rules (searched by meaning, with Pinecone).
 - **Choose who you're playing:** a friendly game-store regular, a focused grinder, or your weird uncle (playing since 1993).
+- **Report a bug** from the button at the top of every screen, or from "Report this" on an error. The report can carry your game (decks, board, log and last messages), so whoever runs the table can see what went wrong.
 - **Your profile** keeps your record and win rate, streaks, how you do with each deck and against each of your opponent's decks, every game (read it back, or resume one you didn't finish), your saved decks, and the coach's notes on you.
 
 ## Play on your own computer
@@ -50,7 +51,7 @@ With no Google sign-in set up, the app plays for one person, and only answers on
 
 ## Host it on Cloudflare
 
-Hosted, anyone can sign in with Google and play a few games a day. You pay for the AI time, within a daily limit per player and a monthly budget, and players can chip in through a donation link.
+Hosted, anyone can sign in with Google and play a few games a day for free. You pay for the AI time, within a daily limit per player and a monthly budget.
 
 It runs on Cloudflare:
 
@@ -109,8 +110,8 @@ npx wrangler secret put ADMIN_EMAILS
 npx wrangler secret put DEEPGRAM_API_KEY
 ```
 
-- **`ADMIN_EMAILS`**: your Google email (comma-separated for more people). Admins have no limits and see the **Spending** tab in their profile.
-- **Optional:** `ELEVENLABS_API_KEY` for better voices, `PINECONE_API_KEY` for rules search by meaning, and `DONATE_URL` for a donation page (Ko-fi, Buy Me a Coffee, GitHub Sponsors…). The donation link appears on the sign-in page, in profiles, and when someone reaches a limit. Under Wizards of the Coast's Fan Content Policy the app has to stay free to play, so donations can never unlock anything.
+- **`ADMIN_EMAILS`**: your Google email (comma-separated for more people). Admins have no limits and see the **Bug reports** and **Spending** tabs in their profile. A badge on the profile button counts new bug reports.
+- **Optional:** `ELEVENLABS_API_KEY` for better voices and `PINECONE_API_KEY` for rules search by meaning.
 
 ### 4. Finish Google sign-in
 
@@ -160,7 +161,11 @@ At the defaults, $50 a month is roughly 70–120 games, depending on how many pl
 
 ### Players' data
 
-Players can forget a single coach's note, delete saved decks, or delete their account and everything in it. `/privacy` explains what's stored, and the sign-in page links to it. Deploying while someone is mid-turn interrupts that turn; the table tells them to say their last move again.
+Players can forget a single coach's note, delete saved decks, or delete their account and everything in it, bug reports included. `/privacy` explains what's stored, and the sign-in page links to it. Deploying while someone is mid-turn interrupts that turn; the table tells them to say their last move again.
+
+### Updating
+
+After pulling changes, run `npm run db:migrate` (it applies only new tables, and does nothing if there are none), then `npm run deploy`.
 
 ### Running it under Node instead
 
@@ -221,6 +226,7 @@ src/storage/d1.js    the database (D1) and files (R2) on Cloudflare
 src/storage/files.js the same, as plain files in data/ under Node
 src/auth.js          Google sign-in (OpenID Connect + PKCE) and signed session cookies
 src/users.js         players, game summaries, stats
+src/bugs.js          what a bug report carries
 src/usage.js         what each call costs, and the daily and monthly limits
 src/agent.js         the opponent: Claude + the game tools, with cached history
 src/coach.js         the private coach
@@ -236,7 +242,7 @@ src/deck.js          decklist parser
 src/cards.js         Scryfall lookup + cache
 src/rules.js         Comprehensive Rules search
 src/profile.js       the coach's long-term memory of a player
-public/              the table, sign-in screen and profile (no build step)
+public/              the table, sign-in screen, profile and bug reports (no build step)
 scripts/             export-d1 (data/ → D1), rules download and Pinecone loading, checks
 ```
 

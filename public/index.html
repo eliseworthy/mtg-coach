@@ -15,6 +15,10 @@
     <div class="brand"><img class="logo" src="/betta.svg" alt="" width="36" height="36"><span class="wordmark">Betta</span></div>
     <div id="turnInfo" class="turn-info"></div>
     <div class="top-actions">
+      <button type="button" id="bugBtn" class="bug-btn hidden" aria-haspopup="dialog" title="Something broke, or your opponent got a rule wrong? Tell us">
+        <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 7.6a2.8 2.8 0 0 1 5.6 0"/><rect x="7.4" y="8" width="9.2" height="12" rx="4.6"/><path d="M12 11.5V19M7.4 12.5H4M7.4 16.5H4.5M16.6 12.5H20M16.6 16.5h3.5M8.4 9.2 6 6.8M15.6 9.2 18 6.8M10.4 5.4 9 3.4M13.6 5.4 15 3.4"/></g></svg>
+        <span class="bug-label">Report a bug</span>
+      </button>
       <button type="button" id="learnToggle" class="ghost toggle" title="Click a card to see what its keywords and always-on abilities mean, and tag creatures with what matters in combat"></button>
       <button id="newGameBtn" class="ghost">New game</button>
       <button type="button" id="accountBtn" class="ghost account hidden" aria-haspopup="dialog">Profile</button>
@@ -30,7 +34,7 @@
       <p class="lede">Goldfishing is playing your deck against nobody. Betta plays one of your Commander decks back at you while you play yours in paper: it attacks, blocks, holds up answers, coaches you as you go, and remembers how you play.</p>
       <div id="signinAction">
         <a class="google-btn" href="/auth/google">Sign in with Google</a>
-        <p class="fine">Free to play, a few games a day. The table runs on donations: a game costs about 50¢ in AI time. <a id="signinDonate" class="hidden" href="#" target="_blank" rel="noopener">Chip in</a></p>
+        <p class="fine">Free to play during the beta, a few games a day.</p>
       </div>
       <p id="signinBlocked" class="fine hidden">Sign-in isn't set up on this server, so it only plays on the computer it runs on. Open it there at http://localhost:8080.</p>
       <p id="signinError" class="bad hidden" role="alert"></p>
@@ -226,6 +230,7 @@
         <button type="button" data-tab="games">Games</button>
         <button type="button" data-tab="decks">Decks</button>
         <button type="button" data-tab="notes">Coach's notes</button>
+        <button type="button" data-tab="bugs" id="bugsTab" class="hidden">Bug reports</button>
         <button type="button" data-tab="admin" id="adminTab" class="hidden">Spending</button>
       </nav>
       <div id="profileBody" class="profile-body"></div>
@@ -242,6 +247,31 @@
     <div class="memory-inner">
       <div id="pastGameBody"></div>
       <button type="button" id="pastGameClose" class="ghost">Close</button>
+    </div>
+  </dialog>
+
+  <!-- Report a bug -->
+  <dialog id="bugReport" class="memory bug-report" aria-labelledby="bugTitle">
+    <form id="bugForm" class="memory-inner" novalidate>
+      <h2 id="bugTitle">Report a bug</h2>
+      <p class="bug-lede">Something broke, or your opponent got a rule wrong? Tell us what happened and we'll look into it.</p>
+      <p id="bugAbout" class="bug-about hidden"></p>
+      <label class="field">
+        <span>What happened?</span>
+        <textarea id="bugText" rows="5" maxlength="4000" placeholder="Like “It attacked with a creature it cast this turn” or “The mic stopped hearing me in round 3”"></textarea>
+      </label>
+      <label class="check" id="bugGameRow"><input type="checkbox" id="bugIncludeGame" checked> Include this game: the decks, the game log and the last messages, including any with the coach</label>
+      <p class="fine">Reports also include your browser, your screen size and any errors this page ran into.</p>
+      <p id="bugError" class="bad hidden" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" id="bugCancel">Cancel</button>
+        <button type="submit" class="primary" id="bugSend">Send report</button>
+      </div>
+    </form>
+    <div id="bugSent" class="memory-inner hidden" role="status">
+      <h2>Report sent</h2>
+      <p class="bug-lede">Thanks for telling us. Every report helps while Betta is in beta.</p>
+      <div class="dialog-actions"><button type="button" class="primary" id="bugDone">Close</button></div>
     </div>
   </dialog>
 

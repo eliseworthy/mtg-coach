@@ -15,8 +15,8 @@ function redirect(location, cookies = []) {
 //   auth, users, usage   from src/auth.js, src/users.js, src/usage.js
 //   seatFor(user)        → { fetch(request, user) → Response }
 //   localAllowed(req)    → true if local play (no sign-in) may answer this request
-//   donateUrl, publicUrl
-export function createApp({ auth, users, usage, seatFor, localAllowed = () => false, donateUrl = '', publicUrl = process.env.PUBLIC_URL }) {
+//   publicUrl
+export function createApp({ auth, users, usage, seatFor, localAllowed = () => false, publicUrl = process.env.PUBLIC_URL }) {
   // POSTs must come from this site's own pages. (The session cookie is
   // SameSite=Lax too, so other sites' forms can't use it.)
   function sameOrigin(request) {
@@ -87,7 +87,6 @@ export function createApp({ auth, users, usage, seatFor, localAllowed = () => fa
         localBlocked: !auth.enabled && !user,
         user: user ? publicUser(user) : null,
         standing: user ? await usage.standing(user) : null,
-        donateUrl,
       });
     }
 
@@ -112,7 +111,7 @@ export function createApp({ auth, users, usage, seatFor, localAllowed = () => fa
         if (url.pathname.startsWith('/api/')) return await handleApi(request, url);
         return json({ error: 'Not found' }, 404);
       } catch (e) {
-        return errorResponse(e, donateUrl);
+        return errorResponse(e);
       }
     },
   };

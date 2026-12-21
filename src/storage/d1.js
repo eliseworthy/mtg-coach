@@ -58,6 +58,26 @@ const owner = (userId) => {
   return userId;
 };
 
+const parseJSON = (s, fallback) => {
+  try {
+    return s ? JSON.parse(s) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+const rowToBug = (r) => ({
+  id: r.id,
+  userId: r.user_id,
+  createdAt: r.created_at,
+  status: r.status,
+  text: r.text,
+  name: r.name || '',
+  email: r.email || '',
+  meta: parseJSON(r.meta, {}),
+  ...(r.details !== undefined ? { details: parseJSON(r.details, {}) } : {}),
+});
+
 export class D1Store {
   constructor(db, bucket = null) {
     this.db = db;
@@ -92,7 +112,7 @@ export class D1Store {
 
   async deleteUser(id) {
     owner(id);
-    await this.db.batch(['users', 'profiles', 'games', 'current_games', 'decks'].map((t) => this.q(`DELETE FROM ${t} WHERE ${t === 'users' ? 'id' : 'user_id'} = ?`, id)));
+    await this.db.batch(['users', 'profiles', 'games', 'current_games', 'decks', 'bug_reports'].map((t) => this.q(`DELETE FROM ${t} WHERE ${t === 'users' ? 'id' : 'user_id'} = ?`, id)));
   }
 
   // Give the imported pre-accounts data to this player (anything they don't
@@ -253,6 +273,47 @@ export class D1Store {
         if (stmts.length) await this.db.batch(stmts);
       },
     };
+  }
+
+  // ---------- bug reports ----------
+  async addBugReport(r) {
+    await this.q(
+      'INSERT INTO bug_reports (id, user_id, created_at, status, text, meta, details) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      r.id, r.userId, r.createdAt, 'new', r.text, JSON.stringify(r.meta || {}), JSON.stringify(r.details || {}),
+    ).run();
+  }
+
+  // Newest first, without the details.
+  async listBugReports(limit = 200) {
+    const { results } = await this.q(
+      `SELECT b.id, b.user_id, b.created_at, b.status, b.text, b.meta, u.name, u.email
+       FROM bug_reports b LEFT JOIN users u ON u.id = b.user_id ORDER BY b.created_at DESC LIMIT ?`,
+      limit,
+    ).all();
+    return results.map(rowToBug);
+  }
+
+  async getBugReport(id) {
+    const r = await this.q('SELECT b.*, u.name, u.email FROM bug_reports b LEFT JOIN users u ON u.id = b.user_id WHERE b.id = ?', String(id)).first();
+    return r ? rowToBug(r) : null;
+  }
+
+  async setBugReportStatus(id, status) {
+    const r = await this.q('UPDATE bug_reports SET status = ? WHERE id = ?', status, String(id)).run();
+    return (r.meta?.changes || 0) > 0;
+  }
+
+  // How many reports match: one player's since a time, or everyone's by status.
+  async countBugReports({ userId, since, status } = {}) {
+    const where = [];
+    const args = [];
+    for (const [test, value] of [['user_id = ?', userId], ['created_at >= ?', since], ['status = ?', status]]) {
+      if (!value) continue;
+      where.push(test);
+      args.push(value);
+    }
+    const r = await this.q(`SELECT COUNT(*) AS n FROM bug_reports${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`, ...args).first();
+    return r?.n || 0;
   }
 
   // ---------- odds and ends ----------

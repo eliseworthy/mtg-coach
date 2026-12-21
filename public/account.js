@@ -1,6 +1,6 @@
 // Signing in, the account button, the profile (stats, games, decks, the
-// coach's notes, and for admins what the app is spending), and the notice when
-// a limit is reached.
+// coach's notes, and for admins the bug reports and what the app is spending),
+// and the notice when a limit is reached.
 import { api, esc } from './api.js';
 
 const $ = (s) => document.querySelector(s);
@@ -9,6 +9,7 @@ export let me = null;
 let hooks = { onResume: () => {}, onSignedOut: () => {} };
 let tab = 'overview';
 let data = null;
+let newBugs = 0; // admins: bug reports not yet marked done
 
 export function initAccount(h) {
   hooks = { ...hooks, ...h };
@@ -30,7 +31,14 @@ export function initAccount(h) {
 export async function loadMe() {
   me = await api('/api/me');
   renderAccountButton();
+  if (me.user?.admin) api('/api/admin/bug-reports').then((r) => setNewBugs(r.newCount), () => {});
   return me;
+}
+
+function setNewBugs(n) {
+  newBugs = n;
+  renderAccountButton();
+  $('#bugsTab').innerHTML = `Bug reports${n ? ` <span class="count">${n}</span>` : ''}`;
 }
 
 const initials = (name) => String(name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
@@ -46,14 +54,16 @@ function renderAccountButton() {
   b.classList.remove('hidden');
   const u = me.user;
   const first = u.local ? 'Your profile' : (u.name || 'Profile').split(' ')[0];
-  b.innerHTML = `${avatar(u)}<span class="account-name">${esc(first)}</span>`;
-  b.title = u.local ? 'Your record, games, decks and what the coach remembers' : `Signed in as ${u.email}. Your record, games, decks and what the coach remembers`;
+  const badge = newBugs ? `<span class="badge" aria-label="${newBugs} new bug report${newBugs === 1 ? '' : 's'}">${newBugs}</span>` : '';
+  b.innerHTML = `${avatar(u)}<span class="account-name">${esc(first)}</span>${badge}`;
+  b.title = (u.local ? 'Your record, games, decks and what the coach remembers' : `Signed in as ${u.email}. Your record, games, decks and what the coach remembers`) + (newBugs ? `. ${newBugs} new bug report${newBugs === 1 ? '' : 's'}` : '');
 }
 
 // ---------- signing in ----------
 export function showSignin({ error = '', blocked = false } = {}) {
   for (const id of ['#setup', '#table']) $(id).classList.add('hidden');
   $('#accountBtn').classList.add('hidden');
+  $('#bugBtn').classList.add('hidden');
   $('#newGameBtn').classList.add('hidden');
   $('#learnToggle').classList.add('hidden');
   $('#signin').classList.remove('hidden');
@@ -62,13 +72,11 @@ export function showSignin({ error = '', blocked = false } = {}) {
   const err = $('#signinError');
   err.textContent = error;
   err.classList.toggle('hidden', !error);
-  const donate = $('#signinDonate');
-  donate.classList.toggle('hidden', !me?.donateUrl);
-  if (me?.donateUrl) donate.href = me.donateUrl;
 }
 
 export function hideSignin() {
   $('#signin').classList.add('hidden');
+  $('#bugBtn').classList.remove('hidden');
   $('#newGameBtn').classList.remove('hidden');
   $('#learnToggle').classList.remove('hidden');
 }
@@ -79,7 +87,7 @@ async function signOut() {
 }
 
 async function deleteAccount() {
-  if (!confirm('Delete your account? Your games, decks, record and the coach\'s notes on you are erased for good. This can\'t be undone.')) return;
+  if (!confirm('Delete your account? Your games, decks, record, bug reports and the coach\'s notes on you are erased for good. This can\'t be undone.')) return;
   try {
     await api('/api/account/delete', { confirm: 'delete' });
     location.href = '/';
@@ -90,11 +98,9 @@ async function deleteAccount() {
 
 // ---------- limits ----------
 export function showLimit(err) {
-  const url = err.donateUrl || me?.donateUrl;
   $('#limitBanner').innerHTML = `
     <p>${esc(err.message)}</p>
     <div class="limit-actions">
-      ${url ? `<a class="donate" href="${esc(url)}" target="_blank" rel="noopener">Chip in to keep the table open</a>` : ''}
       <button type="button" class="ghost dismiss">OK</button>
     </div>`;
   $('#limitBanner').classList.remove('hidden');
@@ -112,7 +118,10 @@ export async function openProfile(which = tab) {
   $('#profile').showModal();
   try {
     data = await api('/api/profile');
-    if (data.user.admin) data.admin = await api('/api/admin').catch(() => null);
+    if (data.user.admin) {
+      [data.admin, data.bugs] = await Promise.all([api('/api/admin').catch(() => null), api('/api/admin/bug-reports').catch(() => null)]);
+      if (data.bugs) setNewBugs(data.bugs.newCount);
+    }
   } catch (e) {
     $('#profileBody').innerHTML = `<p class="bad">${esc(e.message)}</p>`;
     return;
@@ -122,14 +131,15 @@ export async function openProfile(which = tab) {
   $('#signOutBtn').classList.toggle('hidden', !!u.local);
   $('#deleteAccountBtn').classList.toggle('hidden', !!u.local);
   $('#adminTab').classList.toggle('hidden', !data.admin);
-  showTab(which === 'admin' && !data.admin ? 'overview' : which);
+  $('#bugsTab').classList.toggle('hidden', !data.bugs);
+  showTab((which === 'admin' && !data.admin) || (which === 'bugs' && !data.bugs) ? 'overview' : which);
 }
 
 function showTab(name) {
   tab = name;
   for (const b of document.querySelectorAll('#profileTabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
   const body = $('#profileBody');
-  body.innerHTML = { overview, games, decks, notes, admin }[name]?.() || '';
+  body.innerHTML = { overview, games, decks, notes, bugs, admin }[name]?.() || '';
   body.scrollTop = 0;
 }
 
@@ -178,13 +188,7 @@ function overview() {
 
 function todayLine() {
   const left = gamesLeftLine(data.standing);
-  const cost = data.stats.cost;
-  const donate = data.donateUrl ? ` <a href="${esc(data.donateUrl)}" target="_blank" rel="noopener">Chip in</a> to help keep the table open.` : '';
-  const parts = [];
-  if (left) parts.push(`<p class="today">${esc(left)}.</p>`);
-  if (!data.user.local && cost > 0) parts.push(`<p class="fine">Your games so far cost about ${money(cost)} in AI time.${donate}</p>`);
-  else if (!data.user.local && data.donateUrl) parts.push(`<p class="fine">This table runs on donations.${donate}</p>`);
-  return parts.join('');
+  return left ? `<p class="today">${esc(left)}.</p>` : '';
 }
 
 function games() {
@@ -220,6 +224,84 @@ function notes() {
     <ul class="notes">${lessons.map((l) => `<li><span class="cat">${esc(l.category)}</span><span class="note-text">${esc(l.text)}</span> <small>${esc(l.date)}</small><button type="button" class="ghost small" data-forget="${esc(l.text)}">Forget</button></li>`).join('')}</ul>`;
 }
 
+// ---------- bug reports (admins) ----------
+const when = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
+
+function browserName(ua = '') {
+  const b = /Edg\//.test(ua) ? 'Edge' : /Firefox\/|FxiOS/.test(ua) ? 'Firefox' : /Chrome\/|CriOS/.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+  const os = /iPad/.test(ua) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
+  return [b, os].filter(Boolean).join(' on ');
+}
+
+function bugs() {
+  const list = data.bugs?.reports || [];
+  if (!list.length) return '<p class="empty">No bug reports yet. When a player sends one with the Report a bug button, it shows up here.</p>';
+  return `<p class="fine">Newest first. Mark a report done once it's fixed or answered.</p><ul class="bug-list">${list.map(bugItem).join('')}</ul>`;
+}
+
+function bugItem(r) {
+  const m = r.meta || {};
+  const s = m.settings || {};
+  const where = m.gameId ? `Round ${esc(m.round)}: ${deckName(m.playerDeck || 'their deck')} vs ${deckName(m.opponentDeck)}` : m.page === 'setup' ? 'Setting up a game' : 'No game attached';
+  const on = [s.voice && 'voice on', s.handsFree && 'hands-free', s.learning && 'learning mode'].filter(Boolean).join(', ');
+  const bits = [where, esc(browserName(m.browser)), esc(m.viewport), esc(on), m.errors ? `${m.errors} page error${m.errors === 1 ? '' : 's'}` : ''].filter(Boolean);
+  const done = r.status === 'done';
+  return `
+    <li class="bug${done ? ' done' : ''}">
+      <div class="bug-head">${done ? '<span class="pill">Done</span>' : '<span class="pill new">New</span>'}<strong>${esc(r.name || r.email || 'A player')}</strong>${r.email ? `<small>${esc(r.email)}</small>` : ''}<span class="when">${esc(when(r.createdAt))}</span></div>
+      ${m.about ? `<p class="bug-about">About: “${esc(m.about)}”</p>` : ''}
+      <p class="bug-text">${esc(r.text).replace(/\n/g, '<br>')}</p>
+      <p class="game-meta">${bits.join(' · ')}</p>
+      <div class="bug-actions">
+        <button type="button" class="ghost small" data-bug-details="${esc(r.id)}" aria-expanded="false">Show details</button>
+        <button type="button" class="small" data-bug-status="${done ? 'new' : 'done'}" data-id="${esc(r.id)}">${done ? 'Reopen' : 'Mark done'}</button>
+      </div>
+      <div class="bug-details hidden" id="bug-${esc(r.id)}"></div>
+    </li>`;
+}
+
+function bugDetails(r) {
+  const d = r.details || {};
+  const name = { user: r.meta?.playerName || 'Player', opponent: 'Opponent', coach: 'Coach', system: 'App' };
+  const lines = (d.transcript || [])
+    .map((t) => `<li class="line ${esc(t.role)}${t.private ? ' private' : ''}"><span class="who">${esc(name[t.role] || t.role)}${t.private ? ' <small>(privately)</small>' : ''}</span><span class="said">${esc(t.text).replace(/\n/g, '<br>')}</span></li>`)
+    .join('');
+  return `
+    ${lines ? `<h3>Last messages</h3><ol class="past-lines">${lines}</ol>` : ''}
+    ${d.hand?.length ? `<h3>Their hand, as entered for the coach</h3><p>${esc(d.hand.join(', '))}</p>` : ''}
+    ${d.board ? `<h3>The board, as the Opponent saw it</h3><pre class="bug-board">${esc(d.board)}</pre>` : ''}
+    ${d.log?.length ? `<details class="log"><summary>Game log (last ${d.log.length})</summary><ol>${d.log.map((l) => `<li>${esc(l)}</li>`).join('')}</ol></details>` : ''}
+    <h3>Errors on their page</h3>
+    ${d.errors?.length ? `<ul class="bug-errors">${d.errors.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="fine">None.</p>'}
+    <p class="fine">${r.meta?.browser ? `${esc(r.meta.browser)}<br>` : ''}Report ${esc(r.id)}${r.meta?.gameId ? `, game ${esc(r.meta.gameId)}` : ''}</p>`;
+}
+
+async function onBugClick(t) {
+  if (t.dataset.bugDetails) {
+    const box = document.getElementById(`bug-${t.dataset.bugDetails}`);
+    const open = box.classList.toggle('hidden') === false;
+    t.setAttribute('aria-expanded', String(open));
+    t.textContent = open ? 'Hide details' : 'Show details';
+    if (open && !box.dataset.loaded) {
+      box.innerHTML = '<p class="empty">Loading…</p>';
+      box.innerHTML = bugDetails(await api(`/api/admin/bug-reports/one?id=${encodeURIComponent(t.dataset.bugDetails)}`));
+      box.dataset.loaded = '1';
+    }
+    return;
+  }
+  const r = await api('/api/admin/bug-reports/status', { id: t.dataset.id, status: t.dataset.bugStatus });
+  const item = data.bugs.reports.find((x) => x.id === r.id);
+  if (item) item.status = r.status;
+  setNewBugs(data.bugs.reports.filter((x) => x.status === 'new').length);
+  // Update it in place, so the list keeps its scroll and open details.
+  const done = r.status === 'done';
+  const li = t.closest('.bug');
+  li.classList.toggle('done', done);
+  li.querySelector('.pill').outerHTML = done ? '<span class="pill">Done</span>' : '<span class="pill new">New</span>';
+  t.dataset.bugStatus = done ? 'new' : 'done';
+  t.textContent = done ? 'Reopen' : 'Mark done';
+}
+
 function admin() {
   const a = data.admin;
   if (!a) return '';
@@ -246,6 +328,7 @@ async function onProfileClick(e) {
   const t = e.target.closest('button');
   if (!t) return;
   try {
+    if (t.dataset.bugDetails || t.dataset.bugStatus) return await onBugClick(t);
     if (t.dataset.view) return await showPastGame(t.dataset.view);
     if (t.dataset.resume) {
       const r = await api('/api/games/resume', { id: t.dataset.resume });

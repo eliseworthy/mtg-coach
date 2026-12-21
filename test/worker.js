@@ -75,7 +75,7 @@ const voiceBase = `http://127.0.0.1:${fakeVoice.address().port}`;
 
 const port = 18800 + Math.floor(Math.random() * 1000);
 const base = `http://127.0.0.1:${port}`;
-const vars = { MOCK_LLM: '1', CARDS_OFFLINE: '1', RULES_OFFLINE: '1', GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'shh', SESSION_SECRET: SECRET, ADMIN_EMAILS: 'owner@example.com', DAILY_GAMES: '1', DONATE_URL: 'https://ko-fi.com/example', ELEVENLABS_BASE_URL: voiceBase, DEEPGRAM_BASE_URL: voiceBase };
+const vars = { MOCK_LLM: '1', CARDS_OFFLINE: '1', RULES_OFFLINE: '1', GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'shh', SESSION_SECRET: SECRET, ADMIN_EMAILS: 'owner@example.com', DAILY_GAMES: '1', ELEVENLABS_BASE_URL: voiceBase, DEEPGRAM_BASE_URL: voiceBase };
 const child = spawn(WRANGLER, ['dev', '--local', '--persist-to', state, '--port', String(port), '--ip', '127.0.0.1', ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
 let log = '';
 child.stdout.on('data', (d) => (log += d));
@@ -184,10 +184,11 @@ try {
     assert.equal((await get(`/api/games/one?id=${gameId}`, owner)).status, 404);
   });
 
-  await test('limits: one game a day for Pat (with a way to chip in); none for the admin', async () => {
+  await test('limits: one game a day for Pat (and no ask to pay); none for the admin', async () => {
     const over = await post('/api/game', { ...DECKS }, pat);
     assert.equal(over.status, 429);
-    assert.deepEqual([over.data.limit, over.data.donateUrl], ['daily-games', 'https://ko-fi.com/example']);
+    assert.deepEqual(Object.keys(over.data).sort(), ['error', 'limit']);
+    assert.equal(over.data.limit, 'daily-games');
     for (let i = 0; i < 2; i++) {
       assert.equal((await post('/api/game', { ...DECKS, firstPlayer: 'agent' }, owner)).status, 202);
       await idle(owner);
@@ -199,6 +200,18 @@ try {
     assert.equal(adm.players.find((p) => p.email === 'pat@example.com').games, 1);
   });
 
+  await test('bug reports: Pat sends one with her game, the admin reads it in D1', async () => {
+    const sent = await post('/api/bug-reports', { text: 'My life total looks wrong.', includeGame: true, client: { page: 'table' } }, pat);
+    assert.equal(sent.status, 201, JSON.stringify(sent.data));
+    assert.equal((await get('/api/admin/bug-reports', pat)).status, 403);
+    const list = (await get('/api/admin/bug-reports', owner)).data;
+    assert.deepEqual([list.newCount, list.reports[0].name, list.reports[0].text], [1, 'Pat Player', 'My life total looks wrong.']);
+    const one = (await get(`/api/admin/bug-reports/one?id=${sent.data.id}`, owner)).data;
+    assert.match(one.details.board, /Round \d/);
+    assert.equal((await post('/api/admin/bug-reports/status', { id: sent.data.id, status: 'done' }, owner)).status, 200);
+    assert.equal((await get('/api/admin/bug-reports', owner)).data.newCount, 0);
+  });
+
   await test('cross-site posts are refused; deleting the account erases it', async () => {
     const csrf = await fetch(`${base}/api/message`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example', ...as(pat) }, body: '{"text":"concede"}' });
     assert.equal(csrf.status, 403);
@@ -207,6 +220,7 @@ try {
     assert.match(del.headers.get('set-cookie'), /Max-Age=0/);
     assert.equal(sql(`SELECT COUNT(*) AS n FROM games WHERE user_id = '${pat.id}'`)[0].n, 0);
     assert.equal(sql(`SELECT COUNT(*) AS n FROM users WHERE id = '${pat.id}'`)[0].n, 0);
+    assert.equal(sql(`SELECT COUNT(*) AS n FROM bug_reports WHERE user_id = '${pat.id}'`)[0].n, 0, 'her bug report goes too');
     assert.equal((await get('/api/me', pat)).data.signedIn, false);
   });
 } finally {

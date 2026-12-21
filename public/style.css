@@ -131,7 +131,7 @@ button.link { background: none; border: none; box-shadow: none; padding: 2px; fo
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
 .field > span, legend { font: 600 14px/1.2 var(--display); letter-spacing: .03em; color: var(--cyan); }
 legend small { font: italic 13.5px var(--body); color: var(--muted); letter-spacing: 0; }
-.setup input, .setup select, .setup textarea, .hand-box input {
+.setup input, .setup select, .setup textarea, .hand-box input, .bug-report textarea {
   width: 100%;
   background: rgba(6, 8, 28, .7);
   border: 1px solid rgba(154, 168, 214, .3);
@@ -142,7 +142,7 @@ legend small { font: italic 13.5px var(--body); color: var(--muted); letter-spac
 }
 .setup input:focus, .setup select:focus, .setup textarea:focus, .hand-box input:focus, #sayInput:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(95, 243, 255, .15); outline: none; }
 .setup textarea { resize: vertical; font-size: 14.5px; }
-.setup ::placeholder, .hand-box ::placeholder, #sayInput::placeholder { color: #6f7aa6; font-style: italic; }
+.setup ::placeholder, .hand-box ::placeholder, #sayInput::placeholder, .bug-report ::placeholder { color: #6f7aa6; font-style: italic; }
 .setup select option { background: #15123a; }
 .name-field { max-width: 340px; }
 .decks { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
@@ -404,6 +404,9 @@ button.seal-btn { font: 700 18px/1 var(--display); letter-spacing: .06em; paddin
 @media (max-width: 480px) {
   .turn-who { display: none; } /* the hexagon keeps the turn number */
   .top-actions button { white-space: nowrap; }
+  .topbar .wordmark { display: none; } /* room for the bug button; the logo stays */
+  .bug-btn .bug-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .top-actions .bug-btn { padding: 5px 8px; }
 }
 
 /* Your opponent's instants and sorceries: a strip of small cards in their
@@ -533,11 +536,50 @@ button.link.danger { color: var(--plasma-text); font-size: 13.5px; }
 .past-lines .system { font-style: italic; color: var(--muted); }
 .past-game .log ol { font-size: 13px; color: var(--muted); max-height: 260px; overflow: auto; }
 
+/* ---------- bug reports ---------- */
+/* The one warm-colored control in the bar, so it's easy to find on any screen. */
+.top-actions .bug-btn { display: inline-flex; align-items: center; gap: 7px; color: #f6e2a8; background: rgba(214, 178, 94, .1); border-color: rgba(214, 178, 94, .7); }
+.top-actions .bug-btn:hover { border-color: #f3dc9c; box-shadow: 0 0 16px rgba(214, 178, 94, .4); }
+.bug-btn svg { flex: none; }
+.bug-report { width: min(560px, 92vw); border-color: rgba(214, 178, 94, .6); box-shadow: 0 0 50px rgba(214, 178, 94, .14), 0 30px 80px rgba(0, 0, 0, .7); }
+.bug-report h2 { text-shadow: 0 0 18px rgba(214, 178, 94, .35); }
+.bug-lede { margin: 0 0 18px; line-height: 1.6; color: #c2cdf0; }
+.bug-about { margin: 0 0 16px; padding: 2px 0 2px 10px; border-left: 2px solid var(--brass); font: italic 14px/1.5 var(--body); color: var(--muted); overflow-wrap: anywhere; }
+.bug-report textarea { resize: vertical; min-height: 110px; }
+.bug-report textarea:focus { border-color: #f3dc9c; box-shadow: 0 0 0 3px rgba(214, 178, 94, .18); outline: none; }
+.bug-report .field > span { color: #f3dc9c; }
+.bug-report .check { align-items: flex-start; font-size: 14.5px; line-height: 1.45; }
+.bug-report .check input { margin-top: 3px; accent-color: var(--brass); }
+.bug-report .fine { margin: 10px 0 0; }
+.bug-report .bad { margin: 12px 0 0; color: var(--plasma-text); }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+.memory .dialog-actions button.ghost { margin-top: 0; }
+.bug-report button.primary { color: #1c1404; background: linear-gradient(135deg, #fbecc0, #f3dc9c 40%, var(--brass)); border-color: #fbecc0; box-shadow: 0 0 18px rgba(214, 178, 94, .4); }
+.bug-report button.primary:hover { box-shadow: 0 0 26px rgba(214, 178, 94, .65); }
+.msg.system .report-this { margin-left: 8px; font-size: 13px; color: #f3dc9c; }
+button.account { position: relative; }
+.account .badge { position: absolute; top: -6px; right: -6px; min-width: 19px; height: 19px; padding: 0 5px; display: grid; place-items: center; border-radius: 999px; font: 700 11px/1 var(--display); color: #1c1404; background: #f3dc9c; box-shadow: 0 0 10px rgba(214, 178, 94, .6); }
+.tabs .count { display: inline-grid; place-items: center; min-width: 18px; height: 18px; margin-left: 5px; padding: 0 5px; border-radius: 999px; font: 700 11px/1 var(--display); color: #1c1404; background: #f3dc9c; }
+.memory .bug-list { list-style: none; padding: 0; margin: 10px 0 0; }
+.bug-list .bug { padding: 14px 0; border-bottom: 1px solid rgba(95, 243, 255, .1); }
+.bug-list .bug.done > :not(.bug-details) { opacity: .6; }
+.bug-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.bug-head strong { font: 600 15px var(--display); letter-spacing: .02em; color: var(--text); }
+.bug-head small { color: var(--muted); }
+.bug-head .when { margin-left: auto; font-size: 13.5px; color: var(--muted); }
+.pill.new { color: #1c1404; background: #f3dc9c; border-color: #f3dc9c; }
+.bug-text { margin: 8px 0 4px; font-size: 15.5px; line-height: 1.55; color: #e0e7fb; max-width: 66ch; overflow-wrap: anywhere; }
+.bug-actions { display: flex; gap: 8px; margin-top: 10px; }
+.memory .bug-actions button.ghost { margin-top: 0; }
+.bug-details { margin-top: 10px; padding: 4px 14px 10px; border-left: 2px solid rgba(214, 178, 94, .4); }
+.bug-board { margin: 6px 0 0; padding: 10px 12px; max-height: 300px; overflow: auto; white-space: pre-wrap; font: 12.5px/1.5 ui-monospace, 'SF Mono', Menlo, Consolas, monospace; color: #c2cdf0; background: rgba(6, 8, 28, .7); border: 1px solid rgba(154, 168, 214, .2); border-radius: 8px; }
+.bug-details .log ol { font-size: 13px; color: var(--muted); max-height: 220px; overflow: auto; }
+.bug-errors { font-size: 13.5px; color: var(--plasma-text); overflow-wrap: anywhere; }
+
 /* ---------- limits ---------- */
 .limit-banner { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 30; width: min(560px, calc(100vw - 28px)); padding: 16px 20px; border-radius: 14px; background: rgba(14, 14, 40, .96); border: 1px solid rgba(214, 178, 94, .6); box-shadow: 0 20px 60px rgba(0, 0, 0, .6), 0 0 30px rgba(214, 178, 94, .18); }
 .limit-banner p { margin: 0 0 12px; line-height: 1.5; }
 .limit-actions { display: flex; align-items: center; gap: 12px; justify-content: flex-end; }
-.limit-actions .donate { color: #03141c; background: linear-gradient(135deg, #f3dc9c, var(--brass)); border-radius: 8px; padding: 7px 14px; font: 600 13.5px var(--display); text-decoration: none; }
 @media (prefers-reduced-motion: reduce) { .google-btn { transition: none; } }
 @media (max-width: 900px) {
   .signin { padding: 24px 14px 32px; }

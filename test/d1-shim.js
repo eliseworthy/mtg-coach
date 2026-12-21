@@ -3,6 +3,7 @@
 // uses: prepare().bind().first()/all()/run() and batch() in a transaction.
 // (The real thing runs in `npm run test:worker`.)
 import fs from 'node:fs';
+import path from 'node:path';
 
 let DatabaseSync;
 async function sqlite() {
@@ -20,10 +21,12 @@ async function sqlite() {
 
 const clean = (args) => args.map((a) => (a === undefined ? null : typeof a === 'boolean' ? (a ? 1 : 0) : a));
 
-export async function makeD1(schemaFile) {
+// schema: a .sql file, or a folder of migrations to apply in order.
+export async function makeD1(schema) {
   const Db = await sqlite();
   const db = new Db(':memory:');
-  if (schemaFile) db.exec(fs.readFileSync(schemaFile, 'utf8'));
+  const files = !schema ? [] : fs.statSync(schema).isDirectory() ? fs.readdirSync(schema).filter((f) => f.endsWith('.sql')).sort().map((f) => path.join(schema, f)) : [schema];
+  for (const f of files) db.exec(fs.readFileSync(f, 'utf8'));
   const statement = (sql, args = []) => ({
     bind: (...a) => statement(sql, clean(a)),
     async first() {

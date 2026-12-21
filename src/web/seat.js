@@ -14,6 +14,7 @@ import { askCoach } from '../coach.js';
 import { keytermsFor } from '../voice.js';
 import { playerStats, deckSlug, gameSummary } from '../users.js';
 import { LimitError } from '../usage.js';
+import { buildBugReport, BUG_STATUSES, DAILY_BUG_REPORTS } from '../bugs.js';
 
 export const SECURITY = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'x-frame-options': 'DENY' };
 
@@ -23,8 +24,8 @@ export function json(body, status = 200, headers = {}) {
 
 export const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 
-export function errorResponse(e, donateUrl) {
-  if (e instanceof LimitError) return json({ error: e.message, limit: e.code, donateUrl }, 429);
+export function errorResponse(e) {
+  if (e instanceof LimitError) return json({ error: e.message, limit: e.code }, 429);
   if (!e.status || e.status >= 500) console.error(e);
   return json({ error: e.message, ...(e.view !== undefined ? { view: e.view } : {}) }, e.status || 500);
 }
@@ -50,8 +51,8 @@ const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email || '', pictu
 
 export class Seat {
   // schedule(task, info): run task() in the background; info = { gameId }.
-  constructor({ user, store, users, usage, cards, rules, voice, makeLLM, schedule, donateUrl = '', model = process.env.MODEL || 'claude-sonnet-5-5' }) {
-    Object.assign(this, { user, store, users, usage, cards, rules, voice, schedule, donateUrl, model });
+  constructor({ user, store, users, usage, cards, rules, voice, makeLLM, schedule, model = process.env.MODEL || 'claude-sonnet-5-5' }) {
+    Object.assign(this, { user, store, users, usage, cards, rules, voice, schedule, model });
     this.game = null;
     this.busy = false;
     this.progressFrom = 0;
@@ -142,7 +143,7 @@ export class Seat {
     try {
       return await this.route(key, request, url);
     } catch (e) {
-      return errorResponse(e, this.donateUrl);
+      return errorResponse(e);
     }
   }
 
@@ -184,7 +185,6 @@ export class Seat {
           games: games.slice(0, 60),
           decks: decks.map((d) => ({ id: d.id, cards: d.text.split('\n').filter((l) => /^\s*\d+/.test(l)).length })),
           standing: await this.usage.standing(user),
-          donateUrl: this.donateUrl,
         });
       }
 
@@ -253,6 +253,41 @@ export class Seat {
         this.deleted = true;
         this.game = null;
         return json({ deleted: true });
+      }
+
+      // A bug report. It works over a limit and mid-turn: it doesn't touch the
+      // game, and a report is most useful right when something goes wrong.
+      case 'POST /api/bug-reports': {
+        const text = String(body.text || '').trim();
+        if (!text) throw fail(400, 'Say what went wrong.');
+        if (!user.admin) {
+          const since = new Date(Date.now() - 24 * 3600_000).toISOString();
+          if ((await store.countBugReports({ userId: user.id, since })) >= DAILY_BUG_REPORTS) throw fail(429, `You've sent ${DAILY_BUG_REPORTS} reports today. Thank you! You can send more tomorrow.`);
+        }
+        const report = buildBugReport({ user, text, game: body.includeGame ? this.game : null, client: body.client, busy: this.busy });
+        await store.addBugReport(report);
+        console.log(`[bugs] ${user.id} reported ${report.id}`);
+        return json({ id: report.id }, 201);
+      }
+
+      case 'GET /api/admin/bug-reports': {
+        if (!user.admin) throw fail(403, 'Admins only.');
+        const reports = await store.listBugReports(200);
+        return json({ reports, newCount: reports.filter((r) => r.status === 'new').length });
+      }
+
+      case 'GET /api/admin/bug-reports/one': {
+        if (!user.admin) throw fail(403, 'Admins only.');
+        const report = await store.getBugReport(url.searchParams.get('id'));
+        if (!report) throw fail(404, "Couldn't find that report.");
+        return json(report);
+      }
+
+      case 'POST /api/admin/bug-reports/status': {
+        if (!user.admin) throw fail(403, 'Admins only.');
+        if (!BUG_STATUSES.includes(body.status)) throw fail(400, `status is one of: ${BUG_STATUSES.join(', ')}`);
+        if (!(await store.setBugReportStatus(String(body.id || ''), body.status))) throw fail(404, "Couldn't find that report.");
+        return json({ id: body.id, status: body.status });
       }
 
       case 'GET /api/admin': {

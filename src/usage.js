@@ -158,7 +158,7 @@ export class Usage {
     const l = limits();
     const { day, month } = this.keys();
     const [today, m] = await Promise.all([this.store.usageDay(user.id, day), this.store.usageMonth(month)]);
-    if ((m?.cost || 0) >= l.monthlyBudgetUsd) throw new LimitError("The table's closed for the rest of the month: this month's games have used everything the app can afford. Donations keep it open.", 'monthly');
+    if ((m?.cost || 0) >= l.monthlyBudgetUsd) throw new LimitError("The table's closed for the rest of the month. It opens again on the 1st, and your decks and game history are saved.", 'monthly');
     if (today.games >= l.dailyGames) throw new LimitError(`That's your ${l.dailyGames} game${l.dailyGames === 1 ? '' : 's'} for today. Your decks and game history are saved, and you can start a new game tomorrow.`, 'daily-games');
     if (today.cost >= l.dailyUserUsd) throw new LimitError("You've hit today's play limit. Your decks and history are saved, and the table opens again tomorrow.", 'daily-spend');
   }
@@ -169,7 +169,7 @@ export class Usage {
     const l = limits();
     const { day, month } = this.keys();
     const [today, m] = await Promise.all([this.store.usageDay(user.id, day), this.store.usageMonth(month)]);
-    if ((m?.cost || 0) >= l.monthlyHardCapUsd) throw new LimitError("The table's closed for the rest of the month: this month's games have used everything the app can afford. Your game is saved. Donations keep it open.", 'monthly');
+    if ((m?.cost || 0) >= l.monthlyHardCapUsd) throw new LimitError("The table's closed for the rest of the month. This game is saved, so you can finish it when the table opens again on the 1st.", 'monthly');
     if (today.cost >= l.dailyUserUsd) throw new LimitError("You've hit today's play limit. This game is saved, so you can pick it up tomorrow.", 'daily-spend');
   }
 

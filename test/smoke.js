@@ -24,6 +24,7 @@ const { CardDB } = await import('../src/cards.js');
 const { Game, roundOf } = await import('../src/game.js');
 const { Rules } = await import('../src/rules.js');
 const { Profile } = await import('../src/profile.js');
+const { buildBugReport } = await import('../src/bugs.js');
 
 let passed = 0;
 const test = async (name, fn) => {
@@ -1391,7 +1392,7 @@ const { D1Store, LEGACY_ID, pack, unpack } = await import('../src/storage/d1.js'
 const { makeD1, makeR2 } = await import('./d1-shim.js');
 const STORES = {
   files: async (name) => ({ store: new FileStore(), dir: playersDir(`files-${name}`) }),
-  d1: async (name) => ({ store: new D1Store(await makeD1(path.join(ROOT, 'migrations', '0001_init.sql')), makeR2()), dir: playersDir(`d1-${name}`) }),
+  d1: async (name) => ({ store: new D1Store(await makeD1(path.join(ROOT, 'migrations')), makeR2()), dir: playersDir(`d1-${name}`) }),
 };
 const person = (sub, email, extra = {}) => ({ sub, email, emailVerified: true, name: email.split('@')[0], picture: '', ...extra });
 
@@ -1451,6 +1452,48 @@ for (const [kind, make] of Object.entries(STORES)) {
     assert.equal(await store.getProfile(pat.id), null);
     assert.deepEqual(await store.listGames(pat.id), []);
     assert.equal(await store.getCurrentGame(pat.id), null);
+  });
+
+  await test(`bug reports (${kind}): saved with the moment, listed newest first, gone with the account`, async () => {
+    const { store } = await make('bugs');
+    const users = new Users(store, { admins: 'owner@example.com' });
+    const pat = await users.signIn(person('b1', 'pat@example.com', { name: 'Pat' }));
+    const sam = await users.signIn(person('b2', 'sam@example.com', { name: 'Sam' }));
+    const g = Game.create({ agentDeck, humanDeck, playerName: 'Pat' }, cards);
+    g.s.turn = 7;
+    g.s.transcript.push({ role: 'user', text: 'I cast Talrand', ts: 1 }, { role: 'system', text: 'Agent error: boom', ts: 2 });
+    g.log('player', 'cast Talrand');
+    g.setPrivateHand(['Island', 'Counterspell']);
+    const client = { page: 'table', browser: 'Mozilla/5.0 (iPhone)', viewport: '390×844', voice: true, errors: ['500 /api/message: boom'] };
+    const first = buildBugReport({ user: pat, text: '  It attacked with a creature it just cast.  ', game: g, client, now: new Date('2026-12-20T10:00:00Z') });
+    await store.addBugReport(first);
+    await store.addBugReport(buildBugReport({ user: sam, text: 'The mic stopped hearing me.', now: new Date('2026-12-20T11:00:00Z') }));
+
+    const list = await store.listBugReports();
+    assert.deepEqual(list.map((r) => [r.name, r.email, r.status]), [['Sam', 'sam@example.com', 'new'], ['Pat', 'pat@example.com', 'new']]);
+    assert.equal(list[1].text, 'It attacked with a creature it just cast.');
+    assert.equal(list[1].details, undefined, 'the list leaves the details out');
+    const m = list[1].meta;
+    assert.deepEqual([m.round, m.opponentDeck, m.playerDeck, m.page, m.viewport, m.settings.voice, m.errors], [4, 'Omnath, Locus of Mana', 'Talrand, Sky Summoner', 'table', '390×844', true, 1]);
+    assert.equal(list[0].meta.gameId, undefined, 'no game, no game details');
+
+    const one = await store.getBugReport(first.id);
+    assert.deepEqual(one.details.transcript.slice(-2).map((t) => t.text), ['I cast Talrand', 'Agent error: boom']);
+    assert.equal(one.details.log.at(-1), 'R4 Pat: cast Talrand');
+    assert.deepEqual(one.details.hand, ['Island', 'Counterspell']);
+    assert.match(one.details.board, /^Round 4/);
+    assert.deepEqual(one.details.errors, ['500 /api/message: boom']);
+    assert.equal(await store.getBugReport('nope'), null);
+
+    assert.equal(await store.countBugReports({ userId: pat.id, since: '2026-12-20T00:00:00.000Z' }), 1);
+    assert.equal(await store.countBugReports({ userId: pat.id, since: '2026-12-21T00:00:00.000Z' }), 0);
+    assert.equal(await store.setBugReportStatus(first.id, 'done'), true);
+    assert.equal(await store.setBugReportStatus('nope', 'done'), false);
+    assert.equal(await store.countBugReports({ status: 'new' }), 1);
+    assert.equal((await store.getBugReport(first.id)).status, 'done');
+
+    await store.deleteUser(pat.id);
+    assert.deepEqual((await store.listBugReports()).map((r) => r.name), ['Sam'], "a deleted player's reports go too");
   });
 
   await test(`spending (${kind}): priced per call, totals per game, player, day and month`, async () => {
@@ -1516,7 +1559,7 @@ await test('D1: games are stored compressed, cards and voice lines cached', asyn
   const packed = await pack(big);
   assert.ok(packed.length < JSON.stringify(big).length / 5, `${packed.length} vs ${JSON.stringify(big).length}`);
   assert.deepEqual(await unpack(packed), JSON.parse(JSON.stringify(big)));
-  const store = new D1Store(await makeD1(path.join(ROOT, 'migrations', '0001_init.sql')), makeR2());
+  const store = new D1Store(await makeD1(path.join(ROOT, 'migrations')), makeR2());
   // The card cache: CardDB loads what it needs from the database.
   const db1 = new CardDB(store.cardStore());
   db1.put({ name: 'Sol Ring', mana_cost: '{1}', type_line: 'Artifact', oracle_text: '{T}: Add {C}{C}.', image_uris: { normal: 'x' } });
@@ -1556,7 +1599,7 @@ const raw = (port, { method = 'GET', path: p = '/', headers = {}, body } = {}) =
     if (body) req.write(body);
     req.end();
   });
-const SERVER_ENV_CLEAR = Object.fromEntries(['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'PUBLIC_URL', 'ADMIN_EMAILS', 'ADMIN_EMAIL', 'SESSION_SECRET', 'DONATE_URL', 'DAILY_GAMES', 'DAILY_USER_USD', 'MONTHLY_BUDGET_USD', 'ALLOW_LOCAL_MODE', 'APP_PASSCODE', 'ANTHROPIC_API_KEY', 'ELEVENLABS_API_KEY', 'DEEPGRAM_API_KEY', 'PINECONE_API_KEY'].map((k) => [k, '']));
+const SERVER_ENV_CLEAR = Object.fromEntries(['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'PUBLIC_URL', 'ADMIN_EMAILS', 'ADMIN_EMAIL', 'SESSION_SECRET', 'DAILY_GAMES', 'DAILY_USER_USD', 'MONTHLY_BUDGET_USD', 'ALLOW_LOCAL_MODE', 'APP_PASSCODE', 'ANTHROPIC_API_KEY', 'ELEVENLABS_API_KEY', 'DEEPGRAM_API_KEY', 'PINECONE_API_KEY'].map((k) => [k, '']));
 async function startServer(dir, env = {}) {
   const port = 18000 + Math.floor(Math.random() * 2000);
   for (const f of ['cards.json', 'rules.txt']) fs.copyFileSync(FIX(f), path.join(dir, f));
@@ -1673,12 +1716,12 @@ await test('local play: no sign-in, from this computer only, and it plays throug
 await test('Google sign-in: players are separate, limits apply, admins see spending', async () => {
   const dir = playersDir('server-google');
   const SECRET = 'server-test-secret';
-  const srv = await startServer(dir, { GOOGLE_CLIENT_ID: 'cid.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'shh', PUBLIC_URL: 'http://127.0.0.1:1', SESSION_SECRET: SECRET, ADMIN_EMAILS: 'owner@example.com', DAILY_GAMES: '1', DONATE_URL: 'https://ko-fi.com/example' });
+  const srv = await startServer(dir, { GOOGLE_CLIENT_ID: 'cid.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'shh', PUBLIC_URL: 'http://127.0.0.1:1', SESSION_SECRET: SECRET, ADMIN_EMAILS: 'owner@example.com', DAILY_GAMES: '1' });
   try {
     const { base } = srv;
     // Signed out: the page loads; the API asks you to sign in.
     const me = await (await fetch(`${base}/api/me`)).json();
-    assert.deepEqual([me.authEnabled, me.signedIn, me.donateUrl], [true, false, 'https://ko-fi.com/example']);
+    assert.deepEqual([me.authEnabled, me.signedIn, 'donateUrl' in me], [true, false, false]);
     const anon = await fetch(`${base}/api/game`);
     assert.equal(anon.status, 401);
     assert.equal((await anon.json()).signIn, true);
@@ -1732,8 +1775,24 @@ await test('Google sign-in: players are separate, limits apply, admins see spend
     const over = await post('/api/game', { ...DECKS }, pat);
     assert.equal(over.status, 429);
     assert.equal(over.data.limit, 'daily-games');
-    assert.equal(over.data.donateUrl, 'https://ko-fi.com/example');
+    assert.deepEqual(Object.keys(over.data).sort(), ['error', 'limit'], 'no link to pay or donate');
     assert.match(over.data.error, /1 game for today/);
+
+    // Pat reports a bug: it works over the limit, and only admins read reports.
+    assert.equal((await post('/api/bug-reports', { text: '  ' }, pat)).status, 400);
+    const bug = await post('/api/bug-reports', { text: 'It never untapped its lands.', includeGame: true, client: { page: 'table', viewport: '1440×900', errors: ['409 /api/message: busy'] } }, pat);
+    assert.equal(bug.status, 201, JSON.stringify(bug.data));
+    assert.equal((await get('/api/admin/bug-reports', pat)).status, 403);
+    assert.equal((await post('/api/admin/bug-reports/status', { id: bug.data.id, status: 'done' }, pat)).status, 403);
+    const bugs = (await get('/api/admin/bug-reports', owner)).data;
+    assert.equal(bugs.newCount, 1);
+    assert.deepEqual([bugs.reports[0].name, bugs.reports[0].text, bugs.reports[0].meta.round, bugs.reports[0].meta.gameId], ['Pat Player', 'It never untapped its lands.', 1, start.data.view.id]);
+    const full = (await get(`/api/admin/bug-reports/one?id=${bug.data.id}`, owner)).data;
+    assert.ok(full.details.transcript.some((m) => m.role === 'opponent'), 'the report carries the game');
+    assert.match(full.details.board, /Round 1/);
+    assert.equal((await post('/api/admin/bug-reports/status', { id: bug.data.id, status: 'maybe' }, owner)).status, 400);
+    assert.equal((await post('/api/admin/bug-reports/status', { id: bug.data.id, status: 'done' }, owner)).status, 200);
+    assert.equal((await get('/api/admin/bug-reports', owner)).data.newCount, 0);
     assert.equal((await post('/api/message', { text: 'pass the turn' }, pat)).status, 202, 'the game already going carries on');
     await idle(pat);
     for (let i = 0; i < 2; i++) {
@@ -1752,7 +1811,7 @@ await test('Google sign-in: players are separate, limits apply, admins see spend
     const prof = (await get('/api/profile', pat)).data;
     assert.equal(prof.games.length, 1);
     assert.deepEqual(prof.decks.map((d) => d.id), ['talrand']);
-    assert.equal(prof.donateUrl, 'https://ko-fi.com/example');
+    assert.equal('donateUrl' in prof, false);
 
     // Signing out everywhere ends old sessions; deleting the account erases it.
     const everywhere = await fetch(`${base}/auth/logout-everywhere`, { method: 'POST', headers: as(pat) });
@@ -1763,6 +1822,7 @@ await test('Google sign-in: players are separate, limits apply, admins see spend
     const del = await fetch(`${base}/api/account/delete`, { method: 'POST', headers: { 'content-type': 'application/json', ...fresh }, body: '{"confirm":"delete"}' });
     assert.equal(del.status, 200);
     assert.ok(!fs.existsSync(path.join(dir, 'users', pat.id)), "Pat's folder is gone");
+    assert.deepEqual((await get('/api/admin/bug-reports', owner)).data.reports, [], 'and her bug report');
     assert.equal((await fetch(`${base}/api/me`, { headers: fresh }).then((r) => r.json())).signedIn, false);
   } finally {
     srv.child.kill();

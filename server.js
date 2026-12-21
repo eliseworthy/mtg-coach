@@ -59,7 +59,6 @@ async function seatFor(user) {
       schedule: (task) => {
         setImmediate(task);
       },
-      donateUrl: process.env.DONATE_URL || '',
     });
     entry = { seat, ready: seat.load() };
     seats.set(user.id, entry);
@@ -85,7 +84,7 @@ setInterval(() => {
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const localAllowed = (request) => process.env.ALLOW_LOCAL_MODE === '1' || LOCAL_HOSTS.has(new URL(request.url).hostname.toLowerCase());
 
-const app = createApp({ auth, users, usage, seatFor, localAllowed, donateUrl: process.env.DONATE_URL || '' });
+const app = createApp({ auth, users, usage, seatFor, localAllowed });
 
 // ---------- Node ⇄ web Request/Response ----------
 function toRequest(req) {

@@ -7,5 +7,4 @@ ADMIN_EMAILS=
 SESSION_SECRET=any-long-random-text
 # DEEPGRAM_API_KEY=
 # ELEVENLABS_API_KEY=
-# DONATE_URL=
 # MOCK_LLM=1   (play against the scripted mock, no tokens)

@@ -68,7 +68,6 @@ export default {
       auth,
       users: s.users,
       usage: s.usage,
-      donateUrl: env.DONATE_URL || '',
       publicUrl,
       // Each player's requests go to their own Durable Object, with who they
       // are attached (the object is only reachable through this Worker).
@@ -105,7 +104,6 @@ export class SeatDO extends DurableObject {
         voice: s.voice,
         makeLLM: (getGame) => s.llm || makeLLM({ getGame }),
         schedule: (task, info) => this.schedule(task, user, info),
-        donateUrl: this.env.DONATE_URL || '',
       });
       this.ready = this.seat.load();
     }

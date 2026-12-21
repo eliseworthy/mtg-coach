@@ -41,8 +41,7 @@
   // Settings. Everything private (API keys, Google sign-in, your admin email)
   // is set with `npx wrangler secret put NAME`, never here:
   //   ANTHROPIC_API_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ADMIN_EMAILS,
-  //   DEEPGRAM_API_KEY, and optionally ELEVENLABS_API_KEY, PINECONE_API_KEY,
-  //   DONATE_URL.
+  //   DEEPGRAM_API_KEY, and optionally ELEVENLABS_API_KEY and PINECONE_API_KEY.
   // Once your domain points here, add "PUBLIC_URL": "https://your-domain" below
   // and a route for it (README, "Use your domain").
   "vars": {

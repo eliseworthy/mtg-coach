@@ -1,6 +1,7 @@
 import { explain, combatTags } from './learning.js';
 import { api, checked, esc, whenSignedOut } from './api.js';
 import { me, loadMe, initAccount, showSignin, hideSignin, showLimit, gamesLeftLine } from './account.js';
+import { initBugReports, openBugReport } from './bugs.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -543,6 +544,13 @@ function note(text) {
   if (view) renderTranscript();
 }
 
+// Notices about something going wrong get a "Report this" link.
+const REPORTABLE = /error|lost touch|interrupted|couldn't|failed/i;
+$('#transcript').addEventListener('click', (e) => {
+  const b = e.target.closest('.report-this');
+  if (b) openBugReport({ about: b.dataset.about });
+});
+
 function renderTranscript() {
   const t = $('#transcript');
   const label = { user: view.playerName, opponent: opponentName(), coach: 'The coach', system: '' };
@@ -553,7 +561,8 @@ function renderTranscript() {
   t.innerHTML = entries
     .map((m) => {
       const who = m.private ? (m.role === 'user' ? `${view.playerName}, privately to the coach` : 'The coach, privately') : label[m.role];
-      return `<div class="msg ${m.role}${m.private ? ' private' : ''}">${who ? `<div class="label">${esc(who)}</div>` : ''}<div class="text">${fmt(m.text)}</div></div>`;
+      const report = m.role === 'system' && REPORTABLE.test(m.text) ? `<button type="button" class="link report-this" data-about="${esc(m.text)}">Report this</button>` : '';
+      return `<div class="msg ${m.role}${m.private ? ' private' : ''}">${who ? `<div class="label">${esc(who)}</div>` : ''}<div class="text">${fmt(m.text)}${report}</div></div>`;
     })
     .join('') + (busy ? `<div class="msg thinking"><span class="candle" aria-hidden="true"></span>Thinking<span class="dots"></span>${latest}</div>` : '');
   if (atBottom || busy) t.scrollTop = t.scrollHeight;
@@ -1204,7 +1213,7 @@ function setupListening() {
   const typing = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
   let spaceDown = false;
   document.addEventListener('keydown', (e) => {
-    if (e.code !== 'Space' || e.repeat || typing() || $('#table').classList.contains('hidden')) return;
+    if (e.code !== 'Space' || e.repeat || typing() || $('#table').classList.contains('hidden') || document.querySelector('dialog[open]')) return;
     e.preventDefault();
     spaceDown = true;
     if (listener.active && listener.takeOver?.()) return; // already listening: hold it open
@@ -1264,6 +1273,7 @@ renderVoiceControls();
 // ---------- boot ----------
 // Signed in (or playing locally): back to your game, or set one up.
 // Otherwise: the sign-in screen.
+initBugReports();
 initAccount({
   onResume: (v) => {
     localNotes.length = 0;

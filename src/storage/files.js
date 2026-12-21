@@ -6,6 +6,7 @@
 //                   current.json   the game they're in
 //                   decks/*.txt    their saved decklists
 //   data/usage.json                the spending ledger
+//   data/bug-reports.json          players' bug reports (the newest 500)
 // The local player (no Google sign-in) uses data/ itself: the layout the app
 // always had, which the MCP server shares.
 //
@@ -55,6 +56,8 @@ export class FileStore {
   async deleteUser(id) {
     if (!ID_RE.test(String(id))) throw new Error('Bad user id');
     fs.rmSync(dataPath('users', id), { recursive: true, force: true });
+    const bugs = this.readBugs();
+    if (bugs.some((b) => b.userId === id)) writeJSON(dataPath('bug-reports.json'), bugs.filter((b) => b.userId !== id));
   }
 
   // Copy the pre-accounts data (data/ itself) into this player's folder, once.
@@ -150,6 +153,46 @@ export class FileStore {
     if (!fs.existsSync(file)) return false;
     fs.unlinkSync(file);
     return true;
+  }
+
+  // ---------- bug reports ----------
+  readBugs() {
+    return readJSON(dataPath('bug-reports.json'), null) || [];
+  }
+
+  async addBugReport(r) {
+    const bugs = this.readBugs();
+    bugs.push({ ...r, status: 'new' });
+    writeJSON(dataPath('bug-reports.json'), bugs.slice(-500));
+  }
+
+  async withNames(b) {
+    const u = b.userId === LOCAL_ID ? { name: 'Local play', email: '' } : await this.getUser(b.userId);
+    return { ...b, name: u?.name || '', email: u?.email || '' };
+  }
+
+  // Newest first, without the details.
+  async listBugReports(limit = 200) {
+    const list = this.readBugs().slice(-limit).reverse();
+    return Promise.all(list.map(({ details, ...b }) => this.withNames(b)));
+  }
+
+  async getBugReport(id) {
+    const b = this.readBugs().find((x) => x.id === String(id));
+    return b ? this.withNames(b) : null;
+  }
+
+  async setBugReportStatus(id, status) {
+    const bugs = this.readBugs();
+    const b = bugs.find((x) => x.id === String(id));
+    if (!b) return false;
+    b.status = status;
+    writeJSON(dataPath('bug-reports.json'), bugs);
+    return true;
+  }
+
+  async countBugReports({ userId, since, status } = {}) {
+    return this.readBugs().filter((b) => (!userId || b.userId === userId) && (!since || b.createdAt >= since) && (!status || b.status === status)).length;
   }
 
   // ---------- spending ----------
