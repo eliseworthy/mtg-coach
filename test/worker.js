@@ -76,7 +76,7 @@ const voiceBase = `http://127.0.0.1:${fakeVoice.address().port}`;
 const port = 18800 + Math.floor(Math.random() * 1000);
 const base = `http://127.0.0.1:${port}`;
 const vars = { MOCK_LLM: '1', CARDS_OFFLINE: '1', RULES_OFFLINE: '1', GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'shh', SESSION_SECRET: SECRET, ADMIN_EMAILS: 'owner@example.com', DAILY_GAMES: '1', ELEVENLABS_BASE_URL: voiceBase, DEEPGRAM_BASE_URL: voiceBase };
-const child = spawn(WRANGLER, ['dev', '--local', '--persist-to', state, '--port', String(port), '--ip', '127.0.0.1', ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+const child = spawn(WRANGLER, ['dev', '--local', '--infer-origin-from-routes', 'false', '--persist-to', state, '--port', String(port), '--ip', '127.0.0.1', ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
 let log = '';
 child.stdout.on('data', (d) => (log += d));
 child.stderr.on('data', (d) => (log += d));

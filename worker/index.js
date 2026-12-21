@@ -57,8 +57,8 @@ async function services(env) {
 export default {
   async fetch(request, env) {
     const s = await services(env);
-    // Sign-in comes back to PUBLIC_URL (your domain), or until that's set, to
-    // the address this request came to (your workers.dev address).
+    // Sign-in comes back to the address this request came to (your domain, or
+    // the workers.dev address), unless PUBLIC_URL pins one.
     const publicUrl = env.PUBLIC_URL || new URL(request.url).origin;
     const auth = makeAuth({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, publicUrl, secret: s.secret });
     if (!auth.enabled) {

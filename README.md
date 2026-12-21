@@ -131,19 +131,15 @@ The next time an admin signs in, those games and notes move into their account. 
 
 ### 6. Use your domain
 
-Once your domain is in your Cloudflare account (**Domain Registration** → **Register Domains**), add these to `wrangler.jsonc`, with your domain in place of `YOUR-DOMAIN.com`:
+Once your domain is in your Cloudflare account (**Domain Registration** → **Register Domains**), set it in `"routes"` in `wrangler.jsonc` (this copy uses `bettamtg.com`):
 
 ```jsonc
 "routes": [{ "pattern": "YOUR-DOMAIN.com", "custom_domain": true }],
 ```
 
-and in `"vars"`:
+Add `https://YOUR-DOMAIN.com/auth/google/callback` to your Google client's **Authorized redirect URIs**, then run `npm run deploy`. Cloudflare makes the DNS record and the certificate.
 
-```jsonc
-"PUBLIC_URL": "https://YOUR-DOMAIN.com",
-```
-
-Run `npm run deploy` again, and add `https://YOUR-DOMAIN.com/auth/google/callback` to your Google client's redirect URIs.
+Sign-in comes back to whichever address a player opened, so the workers.dev address keeps working too. Don't set `PUBLIC_URL` on Cloudflare: it would send every sign-in to that one address, and sign-ins started anywhere else would fail.
 
 ### Limits
 

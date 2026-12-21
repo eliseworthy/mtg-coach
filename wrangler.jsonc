@@ -38,12 +38,15 @@
 
   "observability": { "enabled": true },
 
+  // The app's address. Cloudflare makes the DNS record and certificate on
+  // deploy. Sign-in comes back to whichever address a player opened, so each
+  // one needs its /auth/google/callback in the Google client's redirect URIs.
+  "routes": [{ "pattern": "bettamtg.com", "custom_domain": true }],
+
   // Settings. Everything private (API keys, Google sign-in, your admin email)
   // is set with `npx wrangler secret put NAME`, never here:
   //   ANTHROPIC_API_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ADMIN_EMAILS,
   //   DEEPGRAM_API_KEY, and optionally ELEVENLABS_API_KEY and PINECONE_API_KEY.
-  // Once your domain points here, add "PUBLIC_URL": "https://your-domain" below
-  // and a route for it (README, "Use your domain").
   "vars": {
     "MODEL": "claude-sonnet-5-5",
     "DAILY_GAMES": "3",

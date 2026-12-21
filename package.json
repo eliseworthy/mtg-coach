@@ -13,7 +13,7 @@
     "fetch-rules": "node scripts/fetch-rules.js",
     "load-rules": "node scripts/load-rules.js",
     "check-rules": "node scripts/load-rules.js --check",
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --infer-origin-from-routes false",
     "deploy": "wrangler deploy",
     "db:migrate": "wrangler d1 migrations apply mtg-coach --remote",
     "test:worker": "node test/worker.js"
