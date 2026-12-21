@@ -139,6 +139,7 @@ const date = (iso) => (iso ? new Date(iso).toLocaleDateString(undefined, { month
 // Deck names come as typed ("Omnath, Locus of Mana") or as saved-file slugs
 // ("locutus-of-borg"), which read better as words.
 const SMALL = new Set(['of', 'the', 'a', 'an', 'and', 'to', 'in', 'on', 'for']);
+const roundsOf = (g) => g.rounds ?? Math.ceil((g.turn || 0) / 2);
 const deckName = (s) => {
   const name = String(s || 'Unnamed deck');
   if (/\s/.test(name) || !name.includes('-')) return esc(name);
@@ -166,8 +167,8 @@ function overview() {
     <p class="record"><strong>${s.wins}–${s.losses}${s.draws ? `–${s.draws}` : ''}</strong> in ${s.played} finished game${s.played === 1 ? '' : 's'}${s.winRate != null ? `, winning ${s.winRate}%` : ''}.${s.unfinished ? ` ${s.unfinished} still in progress.` : ''}</p>
     <dl class="stats">
       <div><dt>Streak</dt><dd>${streak}</dd></div>
-      <div><dt>Typical game</dt><dd>${s.avgTurns != null ? `${s.avgTurns} turns` : '—'}${s.avgMinutes ? `, ${Math.round(s.avgMinutes)} min` : ''}</dd></div>
-      <div><dt>Fastest win</dt><dd>${s.fastestWin ? `Turn ${s.fastestWin}` : '—'}</dd></div>
+      <div><dt>Typical game</dt><dd>${s.avgRounds != null ? `${s.avgRounds} rounds` : '—'}${s.avgMinutes ? `, ${Math.round(s.avgMinutes)} min` : ''}</dd></div>
+      <div><dt>Fastest win</dt><dd>${s.fastestWin ? `Round ${s.fastestWin}` : '—'}</dd></div>
       <div><dt>Last played</dt><dd>${date(s.lastPlayed) || '—'}</dd></div>
     </dl>
     ${s.byDeck.length ? `<h3>With your decks</h3><table class="tbl"><thead><tr><th>Deck</th><th class="n">Games</th><th class="n">Wins</th><th class="n">Win rate</th></tr></thead><tbody>${rows(s.byDeck)}</tbody></table>` : ''}
@@ -192,7 +193,7 @@ function games() {
     <li class="game-row">
       <div class="game-main">
         <div class="game-title">${deckName(g.playerDeck || 'Your deck')} <span class="vs">vs</span> ${deckName(g.opponentDeck)}</div>
-        <div class="game-meta">${esc(date(g.createdAt || g.updatedAt))}${g.turn ? ` · turn ${g.turn}` : ''}${g.minutes ? ` · ${g.minutes} min` : ''}</div>
+        <div class="game-meta">${esc(date(g.createdAt || g.updatedAt))}${g.turn ? ` · round ${roundsOf(g)}` : ''}${g.minutes ? ` · ${g.minutes} min` : ''}</div>
         ${g.summary ? `<p class="game-summary">${esc(g.summary)}</p>` : ''}
       </div>
       <div class="game-side">
@@ -276,7 +277,7 @@ async function showPastGame(id) {
     .join('');
   $('#pastGameBody').innerHTML = `
     <h2>${deckName(g.playerDeck || 'Your deck')} <span class="vs">vs</span> ${deckName(g.opponentDeck)}</h2>
-    <p class="game-meta">${esc(date(g.createdAt))}${g.turn ? ` · turn ${g.turn}` : ''} · ${result(g)}</p>
+    <p class="game-meta">${esc(date(g.createdAt))}${g.turn ? ` · round ${roundsOf(g)}` : ''} · ${result(g)}</p>
     ${g.summary ? `<p class="game-summary">${esc(g.summary)}</p>` : ''}
     <ol class="past-lines">${lines || '<li class="empty">Nothing was said.</li>'}</ol>
     ${g.log.length ? `<details class="log"><summary>Game log</summary><ol>${g.log.map((l) => `<li>${esc(l)}</li>`).join('')}</ol></details>` : ''}`;

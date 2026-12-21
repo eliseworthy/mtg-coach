@@ -1,4 +1,4 @@
-// Cloudflare settings for Commander Commander Commander.
+// Cloudflare settings for Betta (the worker keeps its original name, mtg-coach).
 // Setup and deploy steps: README.md, "Host it on Cloudflare".
 {
   "$schema": "node_modules/wrangler/config-schema.json",
@@ -21,7 +21,7 @@
     {
       "binding": "DB",
       "database_name": "mtg-coach",
-      "database_id": "PUT-YOUR-DATABASE-ID-HERE",
+      "database_id": "11ab4528-c0ac-4c71-8278-c47ce6ab6dff",
       "migrations_dir": "migrations"
     }
   ],

@@ -2,6 +2,7 @@
 // Where their data lives is up to the store (src/storage/): a folder per
 // player under Node, the D1 database on Cloudflare.
 import crypto from 'node:crypto';
+import { roundOf } from './game.js';
 
 export const LOCAL_ID = 'local';
 export const ID_RE = /^g[0-9a-f]{20}$/;
@@ -93,6 +94,7 @@ export function gameSummary(s) {
     playerName: s.playerName || '',
     persona: s.persona || null,
     turn: s.turn || 0,
+    rounds: roundOf(s.turn),
     over: !!s.over,
     winner: s.winner || null,
     summary: s.summary || '',
@@ -125,7 +127,8 @@ export function playerStats(games) {
     }
     return Object.values(out).sort((a, b) => b.games - a.games || b.wins - a.wins);
   };
-  const winTurns = done.filter((g) => g.winner === 'player').map((g) => g.turn);
+  const rounds = (g) => g.rounds ?? roundOf(g.turn);
+  const winRounds = done.filter((g) => g.winner === 'player').map(rounds);
   return {
     played: done.length,
     unfinished: games.length - done.length,
@@ -133,9 +136,9 @@ export function playerStats(games) {
     losses,
     draws,
     winRate: done.length ? Math.round((wins / done.length) * 100) : null,
-    avgTurns: avg(done.map((g) => g.turn)),
+    avgRounds: avg(done.map(rounds)),
     avgMinutes: avg(done.map((g) => g.minutes).filter(Boolean)),
-    fastestWin: winTurns.length ? Math.min(...winTurns) : null,
+    fastestWin: winRounds.length ? Math.min(...winRounds) : null, // in rounds
     streak,
     byDeck: tally('playerDeck'),
     vsDeck: tally('opponentDeck'),

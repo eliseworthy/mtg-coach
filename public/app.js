@@ -14,6 +14,9 @@ let learning = store.get('learning') === '1'; // learning mode: what cards' abil
 let view = null;
 let waiting = false;
 
+// Rounds: each player takes a turn (the engine counts every turn).
+const roundOf = (turn) => Math.ceil((turn || 0) / 2);
+
 // A limit (daily games, today's play, the month's budget) gets its own notice.
 function showError(e, where) {
   if (e.limit) return showLimit(e);
@@ -155,7 +158,7 @@ function render(v) {
   const whose = v.over
     ? v.winner === 'player' ? `${esc(v.playerName)} wins` : v.winner === 'agent' ? `${esc(opp)} wins` : 'A draw'
     : v.active === 'agent' ? `${esc(opp)}’s turn` : v.active === 'human' ? 'Your turn' : 'Mulligans';
-  $('#turnInfo').innerHTML = `<span class="turn-num">${v.turn || '–'}</span><span class="turn-who${v.active === 'human' && !v.over ? ' yours' : ''}">${whose}</span>`;
+  $('#turnInfo').innerHTML = `<span class="turn-num" title="Round ${v.round || 0}: each player takes a turn">${v.round || '–'}</span><span class="turn-who${v.active === 'human' && !v.over ? ' yours' : ''}">${whose}</span>`;
   $('#agentName').textContent = opp;
 
   const a = v.agent;
@@ -177,7 +180,7 @@ function render(v) {
   $('#humanZones').innerHTML = zones(h);
   renderHand(v);
 
-  $('#log').innerHTML = v.log.map((l) => `<li>T${l.turn} ${esc(l.who)}: ${esc(l.text)}</li>`).join('');
+  $('#log').innerHTML = v.log.map((l) => `<li>R${roundOf(l.turn)} ${esc(l.who)}: ${esc(l.text)}</li>`).join('');
   revealSpells(v);
   renderViewer();
   renderTranscript();
@@ -188,7 +191,7 @@ function render(v) {
 // They go straight to the graveyard, so they get their own strip (this turn
 // and last) and a moment center stage when they're cast.
 function spellLine(sp, v = view) {
-  const when = sp.theirTurn ? 'on your turn' : sp.turn === v.turn ? 'this turn' : `turn ${sp.turn}`;
+  const when = sp.theirTurn ? 'on your turn' : sp.turn === v.turn ? 'this turn' : `round ${roundOf(sp.turn)}`;
   return [when, sp.targets && `targeting ${sp.targets}`, sp.countered && 'countered'].filter(Boolean).join(', ');
 }
 
@@ -199,7 +202,7 @@ function spellStrip(v) {
     .map((sp) => {
       const label = `${sp.name}: ${spellLine(sp, v)}`;
       const face = sp.image ? `<img src="${esc(sp.image)}" alt="" loading="lazy">` : `<span class="spell-name">${esc(sp.name)}</span>`;
-      return `<button type="button" class="spell${sp.theirTurn ? ' theirs' : ''}" data-spell="${esc(sp.id)}" title="${esc(label)}" aria-label="${esc(label)}">${face}<span class="when">${esc(sp.theirTurn ? 'your turn' : `T${sp.turn}`)}</span></button>`;
+      return `<button type="button" class="spell${sp.theirTurn ? ' theirs' : ''}" data-spell="${esc(sp.id)}" title="${esc(label)}" aria-label="${esc(label)}">${face}<span class="when">${esc(sp.theirTurn ? 'your turn' : `R${roundOf(sp.turn)}`)}</span></button>`;
     })
     .join('');
   return `<div class="zone spells-zone"><h4>Spells cast <span class="n">${recent.length}</span></h4><div class="spell-row">${cards}</div></div>`;
@@ -396,7 +399,7 @@ function renderViewer() {
   }
   if (!card && spot) {
     card = spot;
-    const when = spot.theirTurn ? 'on your turn' : `on turn ${spot.turn}`;
+    const when = spot.theirTurn ? 'on your turn' : `in round ${roundOf(spot.turn)}`;
     caption = `${esc(opponentName())} ${esc(spot.verb)} <strong>${esc(spot.name)}</strong> ${when}${spot.targets ? `, targeting ${esc(spot.targets)}` : ''}`;
   }
 

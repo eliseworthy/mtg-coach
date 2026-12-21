@@ -51,6 +51,7 @@ export class Profile {
       agentDeck: state.agent.deckName,
       playerDeck: state.human.deckName,
       turns: state.turn,
+      rounds: Math.ceil((state.turn || 0) / 2),
       winner,
       summary,
     });

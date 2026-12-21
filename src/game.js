@@ -7,6 +7,10 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { parseCost, manaOptions, planPayment, sourceSummary } from './mana.js';
 
+// People count rounds (each player takes a turn); the engine counts every
+// turn, which the rules need (summoning sickness, the first-turn draw).
+export const roundOf = (turn) => Math.ceil((turn || 0) / 2);
+
 export function shuffle(arr) {
   for (let i = arr.length - 1; i > 0; i--) {
     const j = randomInt(i + 1);
@@ -233,7 +237,7 @@ export class Game {
   }
 
   startTurn({ skipDraw = false } = {}) {
-    if (this.s.active === 'agent' && this.s.turn > 0) throw new Error(`It's already your turn (turn ${this.s.turn}).`);
+    if (this.s.active === 'agent' && this.s.turn > 0) throw new Error(`It's already your turn (round ${roundOf(this.s.turn)}).`);
     this.s.turn += 1;
     this.s.active = 'agent';
     this.s.landPlayed = false;
@@ -242,10 +246,10 @@ export class Game {
       if (c.tapped) untapped++;
       c.tapped = false;
     }
-    this.log('agent', `began turn ${this.s.turn}`);
+    this.log('agent', 'began their turn');
     const firstTurn = this.s.turn === 1;
     const draw = skipDraw || firstTurn ? (firstTurn ? 'No draw on the first turn of the game.' : 'Skipped draw.') : this.drawCards(1);
-    return `Turn ${this.s.turn} (your turn). Untapped ${untapped} permanent(s). ${draw}`;
+    return `Round ${roundOf(this.s.turn)} (your turn). Untapped ${untapped} permanent(s). ${draw}`;
   }
 
   endTurn() {
@@ -254,7 +258,7 @@ export class Game {
     this.s.active = 'human';
     for (const c of this.s.human.battlefield) c.tapped = false; // they untap their paper cards
     this.log('agent', 'passed the turn');
-    return `${this.s.playerName}'s turn (turn ${this.s.turn}). Their recorded permanents were untapped.`;
+    return `${this.s.playerName}'s turn (round ${roundOf(this.s.turn)}). Their recorded permanents were untapped.`;
   }
 
   playLand(ref, { tapped = false, extra = false } = {}) {
@@ -792,9 +796,9 @@ export class Game {
     const hand = h.privateHand?.length
       ? h.privateHand.map((n) => `    ${n}${this.cards?.text(n) ? ` — ${this.cards.text(n, 400)}` : ' — (card text unknown: ask the player what it does)'}`).join('\n')
       : '    (they haven\'t told you)';
-    const recent = s.log.slice(-14).map((l) => `  T${l.turn} ${l.who === 'agent' ? 'opponent' : l.who}: ${l.text}`).join('\n') || '  (nothing yet)';
+    const recent = s.log.slice(-14).map((l) => `  R${roundOf(l.turn)} ${l.who === 'agent' ? 'opponent' : l.who}: ${l.text}`).join('\n') || '  (nothing yet)';
     return [
-      `Turn ${s.turn} — ${whose}`,
+      `Round ${roundOf(s.turn)} — ${whose}`,
       `${s.playerName.toUpperCase()} (the player you're coaching): life ${h.life} | commander tax: ${tax('human')}`,
       `  Hand (private, shown only to you):\n${hand}`,
       this.zoneBlock('Command zone', h.command),
@@ -887,9 +891,9 @@ export class Game {
         .join(', ') || 'none';
     const whose = s.active === 'agent' ? 'YOUR turn' : s.active === 'human' ? `${s.playerName}'s turn` : 'pre-game';
     const who = (w) => (w === 'agent' ? 'you' : w === 'player' ? s.playerName : w);
-    const recent = s.log.slice(-14).map((l) => `  T${l.turn} ${who(l.who)}: ${l.text}`).join('\n') || '  (nothing yet)';
+    const recent = s.log.slice(-14).map((l) => `  R${roundOf(l.turn)} ${who(l.who)}: ${l.text}`).join('\n') || '  (nothing yet)';
     return [
-      `Turn ${s.turn} — ${whose}${s.active === 'agent' ? ` — land drop ${s.landPlayed ? 'USED' : 'available'}` : ''}${s.bottomOwed ? ` — you still owe ${s.bottomOwed} card(s) to the bottom (mulligan)` : ''}${s.over ? ` — GAME OVER (winner: ${s.winner === 'agent' ? 'you' : s.winner})` : ''}`,
+      `Round ${roundOf(s.turn)} — ${whose}${s.active === 'agent' ? ` — land drop ${s.landPlayed ? 'USED' : 'available'}` : ''}${s.bottomOwed ? ` — you still owe ${s.bottomOwed} card(s) to the bottom (mulligan)` : ''}${s.over ? ` — GAME OVER (winner: ${s.winner === 'agent' ? 'you' : s.winner})` : ''}`,
       `YOU (the Opponent, ${a.deckName}): life ${a.life} | hand ${a.hand.length} | library ${a.library.length} | commander tax: ${tax('agent')} | commander damage taken: ${cmdDmg('agent')}`,
       this.zoneBlock('Command zone', a.command),
       this.zoneBlock('Battlefield', a.battlefield, { sick: true }),
@@ -956,6 +960,7 @@ export class Game {
       coaching: s.coaching,
       persona: s.persona,
       turn: s.turn,
+      round: roundOf(s.turn),
       active: s.active,
       landPlayed: s.landPlayed,
       over: s.over,

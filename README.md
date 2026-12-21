@@ -1,6 +1,6 @@
-# Commander Commander Commander
+# Betta
 
-*A commander for your games of Commander, holding the rank of Commander.*
+*Goldfishing, but betta.*
 
 **A Magic: The Gathering sparring partner. It plays one of your real Commander decks against you while you play yours in paper, talks across the table, coaches you as you go, and remembers how you play from one game to the next.**
 
@@ -248,4 +248,4 @@ scripts/             export-d1 (data/ → D1), rules download and Pinecone loadi
 
 ---
 
-Card data and images come from [Scryfall](https://scryfall.com). Commander Commander Commander is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC.
+Card data and images come from [Scryfall](https://scryfall.com). Betta is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC.

@@ -1,7 +1,7 @@
 {
   "name": "mtg-coach",
   "version": "0.3.0",
-  "description": "Commander Commander Commander: a Magic: The Gathering opponent and coach that plays your real Commander decks against your paper cards. A web app with Google sign-in, and an MCP server for Claude.",
+  "description": "Betta: a Magic: The Gathering opponent and coach that plays your real Commander decks against your paper cards. A web app with Google sign-in, and an MCP server for Claude.",
   "type": "module",
   "main": "server.js",
   "scripts": {

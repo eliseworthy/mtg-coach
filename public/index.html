@@ -3,15 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Commander Commander Commander</title>
+  <title>Betta</title>
+  <meta name="description" content="Practice Commander against an opponent that plays one of your decks back, coaches you, and remembers how you play.">
   <link rel="preload" href="/fonts/oxanium-600.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/exo2-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Cpolygon points=%2216,1 19.4,11 30,11 21.5,17.5 24.8,28 16,21.6 7.2,28 10.5,17.5 2,11 12.6,11%22 fill=%22%23c9a24a%22/%3E%3C/svg%3E">
+  <link rel="icon" href="/betta.svg" type="image/svg+xml">
 </head>
 <body>
   <header class="topbar">
-    <div class="brand" title="Your commander for Commander, holding the rank of Commander"><span class="sigil" aria-hidden="true"></span><span class="full">Commander Commander Commander</span><span class="short" aria-hidden="true">Commander<sup>3</sup></span></div>
+    <div class="brand"><img class="logo" src="/betta.svg" alt="" width="36" height="36"><span class="wordmark">Betta</span></div>
     <div id="turnInfo" class="turn-info"></div>
     <div class="top-actions">
       <button type="button" id="learnToggle" class="ghost toggle" title="Click a card to see what its keywords and always-on abilities mean, and tag creatures with what matters in combat"></button>
@@ -23,10 +24,10 @@
   <!-- Sign in -->
   <section id="signin" class="signin hidden">
     <div class="signin-card">
-      <div class="signin-emblem" aria-hidden="true"><span class="sigil"></span></div>
-      <h1>Commander Commander Commander</h1>
-      <p class="name-note">Your commander for games of Commander, holding the rank of Commander.</p>
-      <p class="lede">Play 1v1 Commander with your paper cards against an opponent who runs one of your decks on screen. Call out your plays, ask for advice, and it remembers your games, so the coaching gets sharper every time you sit down.</p>
+      <img class="signin-logo" src="/betta.svg" alt="" width="176" height="176">
+      <h1>Betta</h1>
+      <p class="name-note">Goldfishing, but betta.</p>
+      <p class="lede">Goldfishing is playing your deck against nobody. Betta plays one of your Commander decks back at you while you play yours in paper: it attacks, blocks, holds up answers, coaches you as you go, and remembers how you play.</p>
       <div id="signinAction">
         <a class="google-btn" href="/auth/google">Sign in with Google</a>
         <p class="fine">Free to play, a few games a day. The table runs on donations: a game costs about 50¢ in AI time. <a id="signinDonate" class="hidden" href="#" target="_blank" rel="noopener">Chip in</a></p>
@@ -35,14 +36,13 @@
       <p id="signinError" class="bad hidden" role="alert"></p>
       <p class="fine">Signing in saves your name, email, decks and games so the coach can remember you. <a href="/privacy">How your data is used</a></p>
     </div>
-    <p class="fan">Commander Commander Commander is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC. Card images from Scryfall.</p>
+    <p class="fan">Betta is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC. Card images from Scryfall.</p>
   </section>
 
   <!-- Setup -->
   <section id="setup" class="setup hidden">
     <div class="setup-card">
       <h1>Sit down for a game</h1>
-      <p class="name-note">Commander Commander Commander: your commander for games of Commander, holding the rank of Commander.</p>
       <p class="lede">Hand your opponent one of your Commander decks, shuffle up another in paper, and play. It keeps track of its own cards, follows yours as you call them out, and coaches you as you go.</p>
 
       <form id="setupForm">

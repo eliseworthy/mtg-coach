@@ -44,6 +44,7 @@ const rowToGame = (r) => ({
   playerName: r.player_name,
   persona: r.persona,
   turn: r.turn,
+  rounds: Math.ceil((r.turn || 0) / 2),
   over: !!r.over,
   winner: r.winner,
   summary: r.summary,

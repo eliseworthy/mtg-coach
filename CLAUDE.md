@@ -1,4 +1,4 @@
-# CLAUDE.md: Commander Commander Commander (repo: mtg-coach)
+# CLAUDE.md: Betta (repo: mtg-coach)
 
 ## What this is
 A Magic: The Gathering 1v1 Commander opponent and coach for a human who plays paper cards. The opponent ("the Opponent", no character name) plays a real decklist through the engine, coaches the player, and remembers their habits across games. Two front ends share the engine:

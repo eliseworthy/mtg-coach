@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Commander Commander Commander as an MCP server. Claude (in the Claude
+// Betta as an MCP server. Claude (in the Claude
 // desktop app, Claude Code, or any MCP client) plays the Opponent; this
 // process keeps the game engine, the saved decks, the rules and the coach's
 // memory on your machine.
@@ -19,7 +19,7 @@ loadEnv(); // PINECONE_API_KEY, DATA_DIR… from .env, if present
 const { Table } = await import('./table.js');
 
 const pkg = readJSON(`${ROOT}/package.json`, {});
-export const SERVER_INFO = { name: 'mtg-coach', title: 'Commander Commander Commander', version: pkg.version || '0.0.0' };
+export const SERVER_INFO = { name: 'mtg-coach', title: 'Betta', version: pkg.version || '0.0.0' };
 export const MODERN = '2026-07-28';
 export const LEGACY = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const CAPABILITIES = { tools: {}, prompts: {} };

@@ -1,4 +1,4 @@
-// Commander Commander Commander on Cloudflare.
+// Betta on Cloudflare.
 //   • The Worker answers sign-in and "who am I", and hands every other /api
 //     request to the player's own Durable Object (SeatDO).
 //   • Each SeatDO holds one player's seat at the table (src/web/seat.js) and

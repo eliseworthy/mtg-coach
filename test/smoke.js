@@ -21,7 +21,7 @@ fs.copyFileSync(FIX('rules.txt'), path.join(tmp, 'rules.txt'));
 
 const { parseDecklist, cleanName } = await import('../src/deck.js');
 const { CardDB } = await import('../src/cards.js');
-const { Game } = await import('../src/game.js');
+const { Game, roundOf } = await import('../src/game.js');
 const { Rules } = await import('../src/rules.js');
 const { Profile } = await import('../src/profile.js');
 
@@ -501,6 +501,18 @@ await test('cache points: last turn, this turn, and the end; at most 3 (the syst
   // The system prompt uses one cache point.
   const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper' }, cards);
   assert.equal(JSON.stringify(systemBlocks(g.s, new Profile(path.join(tmp, 'p-cache.json')))).split('cache_control').length - 1, 1);
+});
+
+await test('the game counts rounds: one turn each', () => {
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper', firstPlayer: 'agent' }, cards);
+  assert.equal(roundOf(0), 0);
+  assert.deepEqual([1, 2, 3, 4, 5].map(roundOf), [1, 1, 2, 2, 3]);
+  assert.match(g.startTurn(), /^Round 1 \(your turn\)/);
+  assert.match(g.endTurn(), /Cooper's turn \(round 1\)/, "the player's first turn is still round 1");
+  assert.equal(g.publicView().round, 1);
+  assert.match(g.agentSnapshot(), /^Round 1 — Cooper's turn/);
+  assert.match(g.startTurn(), /^Round 2 \(your turn\)/);
+  assert.match(g.agentSnapshot(), /R2 you: began their turn/);
 });
 
 await test('the cached part of the history is the same next turn', () => {
@@ -1182,13 +1194,13 @@ await test('a game through the tools: decks, new_game, play, mana errors, end_ga
   assert.match(started.text, /Hand \(hidden from the player\)/);
   assert.ok(fs.existsSync(path.join(process.env.DATA_DIR, 'current.json')), 'saved to disk');
 
-  assert.match((await toolText(server, 'start_my_turn')).text, /Turn 1 \(your turn\)/);
+  assert.match((await toolText(server, 'start_my_turn')).text, /Round 1 \(your turn\)/);
   const forest = table.game.s.agent.hand.find((c) => c.name === 'Forest') || table.game.s.agent.library.find((c) => c.name === 'Forest');
   if (!table.game.s.agent.hand.includes(forest)) table.game.s.agent.hand.push(table.game.s.agent.library.splice(table.game.s.agent.library.indexOf(forest), 1)[0]);
   assert.match((await toolText(server, 'play_land', { card: forest.id })).text, /played Forest/);
   assert.match((await toolText(server, 'end_my_turn')).text, /Cooper's turn/);
   const state = (await toolText(server, 'game_state')).text;
-  assert.match(state, /T1 you: played Forest/, 'the log calls the Opponent "you"');
+  assert.match(state, /R1 you: played Forest/, 'the log calls the Opponent "you"');
   assert.match(state, /Coaching: heavy\. Personality: weird_uncle/);
 
   // The player is short: an error result Claude can read and pass on.
@@ -1356,8 +1368,8 @@ await test('stats: record, win rate, streaks and decks from the games played', (
   assert.equal(s.unfinished, 1);
   assert.deepEqual([s.wins, s.losses, s.draws, s.winRate], [3, 1, 0, 75]);
   assert.deepEqual(s.streak, { result: 'W', count: 2 });
-  assert.equal(s.fastestWin, 7);
-  assert.equal(s.avgTurns, 9.3);
+  assert.equal(s.fastestWin, 4, 'turn 7 is round 4');
+  assert.equal(s.avgRounds, 5, 'turns 7, 10, 11, 9 are rounds 4, 5, 6, 5');
   assert.deepEqual(s.byDeck[0], { deck: 'Talrand', games: 3, wins: 2 });
   assert.equal(s.cost, 2);
   assert.equal(playerStats([]).winRate, null);
@@ -1568,7 +1580,8 @@ await test('local play: no sign-in, from this computer only, and it plays throug
   try {
     const { base, port } = srv;
     const html = await (await fetch(base)).text();
-    assert.match(html, /Commander Commander Commander/);
+    assert.match(html, /<h1>Betta<\/h1>/);
+    assert.equal((await fetch(`${base}/betta.svg`)).headers.get('content-type'), 'image/svg+xml');
     assert.match(html, /Wizards of the Coast/, 'the Fan Content notice is on the page');
     assert.equal((await fetch(`${base}/app.js`)).headers.get('content-type'), 'text/javascript; charset=utf-8');
     assert.equal((await fetch(`${base}/privacy`)).status, 200);

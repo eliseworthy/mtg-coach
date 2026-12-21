@@ -1,4 +1,4 @@
-// Commander Commander Commander under Node: the web app with plain files in
+// Betta under Node: the web app with plain files in
 // data/ (src/storage/files.js). The same app runs on Cloudflare from
 // worker/index.js. Zero dependencies: Node's http module + fetch.
 //
@@ -149,7 +149,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`Commander Commander Commander listening on :${PORT} — LLM: ${sharedLLM?.mode || 'mock'}, ${auth.enabled ? 'Google sign-in on' : 'local play only'}, rules ${rules.loaded ? 'loaded' : 'not loaded'}, ${Object.keys(cards.cards).length} cards cached`);
+  console.log(`Betta listening on :${PORT} — LLM: ${sharedLLM?.mode || 'mock'}, ${auth.enabled ? 'Google sign-in on' : 'local play only'}, rules ${rules.loaded ? 'loaded' : 'not loaded'}, ${Object.keys(cards.cards).length} cards cached`);
 });
 
 // Save the spending ledger on the way out.
