@@ -15,15 +15,20 @@ export async function latestRulesUrl() {
   return links.sort((a, b) => date(b) - date(a))[0];
 }
 
-export async function downloadRules(url) {
+export async function fetchRulesText(url) {
   url ||= await latestRulesUrl();
   const res = await fetch(url.replace(/ /g, '%20'), { signal: AbortSignal.timeout(60_000) });
   if (!res.ok) throw new Error(`Download failed (${res.status}): ${url}`);
-  const buf = Buffer.from(await res.arrayBuffer());
+  const buf = new Uint8Array(await res.arrayBuffer());
   // Usually UTF-8; older files were Windows-1252.
   let text = new TextDecoder('utf-8').decode(buf);
   if (text.includes('�')) text = new TextDecoder('windows-1252').decode(buf);
+  return { url, text };
+}
+
+export async function downloadRules(url) {
+  const got = await fetchRulesText(url);
   fs.mkdirSync(dataPath(), { recursive: true });
-  fs.writeFileSync(dataPath('rules.txt'), text);
-  return { url, kb: Math.round(text.length / 1024) };
+  fs.writeFileSync(dataPath('rules.txt'), got.text);
+  return { url: got.url, kb: Math.round(got.text.length / 1024) };
 }

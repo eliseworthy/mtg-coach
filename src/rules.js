@@ -1,11 +1,15 @@
-// The Magic Comprehensive Rules, for the lookup_rule tool and the coach.
-//   • Pinecone (through the Sprites connector) searches them by meaning, so
-//     "if I enchant your creature, do I pay extra?" finds 702.21 (ward).
-//     Load the index once with `npm run load-rules`.
-//   • A keyword search over data/rules.txt is the fallback, and handles exact
-//     rule numbers. Download the file with `npm run fetch-rules`.
+// The Magic Comprehensive Rules, for the lookup_rule tool.
+//   • A keyword search over data/rules.txt, which handles exact rule numbers.
+//     The file downloads itself from magic.wizards.com the first time it's
+//     needed (or run `npm run fetch-rules`).
+//   • With PINECONE_API_KEY set, Pinecone searches them by meaning, so "if I
+//     enchant your creature, do I pay extra?" finds 702.21 (ward). Load the
+//     index once with `npm run load-rules`.
+//   • On Cloudflare the text lives in R2: pass { read() → text|null,
+//     write(text) } instead of a file path.
 import fs from 'node:fs';
 import { dataPath } from './store.js';
+import { downloadRules, fetchRulesText } from './rules-download.js';
 
 const clip = (t, n = 700) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 const RULE_NUMBER = /^\s*\d{3}(?:\.\d+[a-z]?)?\.?\s*$/i;
@@ -13,13 +17,14 @@ const RULE_NUMBER = /^\s*\d{3}(?:\.\d+[a-z]?)?\.?\s*$/i;
 const STOP = new Set('a an and are as at be by can do does for from how i if in is it of on or the to what when with you your my me does do this that'.split(' '));
 
 export class Rules {
-  constructor(file = dataPath('rules.txt'), { pinecone = null } = {}) {
-    this.file = file;
+  constructor(source = dataPath('rules.txt'), { pinecone = null } = {}) {
+    if (typeof source === 'string') this.file = source;
+    else this.source = source;
     this.pinecone = pinecone;
     this.entries = [];
     this.lastSource = null;
     this.warned = false;
-    this.load();
+    if (this.file) this.load();
   }
 
   get loaded() {
@@ -46,7 +51,12 @@ export class Rules {
 
   load() {
     if (!fs.existsSync(this.file)) return;
-    const text = fs.readFileSync(this.file, 'utf8').replace(/^﻿/, '').replace(/\r/g, '');
+    this.parse(fs.readFileSync(this.file, 'utf8'));
+  }
+
+  parse(raw) {
+    this.entries = [];
+    const text = String(raw).replace(/^﻿/, '').replace(/\r/g, '');
     const lines = text.split('\n');
     let current = null;
     let glossary = false;
@@ -82,10 +92,34 @@ export class Rules {
     }
   }
 
+  // The first search loads the rules from storage, or downloads them if
+  // they aren't stored yet.
+  async ensure() {
+    if (this.loaded || this.tried) return;
+    this.tried = true;
+    try {
+      if (this.source) {
+        const stored = await this.source.read();
+        if (stored) return this.parse(stored);
+        if (process.env.RULES_OFFLINE) return;
+        const { text } = await fetchRulesText();
+        this.parse(text);
+        await this.source.write(text);
+        return;
+      }
+      if (process.env.RULES_OFFLINE) return;
+      await downloadRules();
+      this.load();
+    } catch (e) {
+      console.error(`[rules] couldn't load the Comprehensive Rules: ${e.message}`);
+    }
+  }
+
   // By meaning through Pinecone when it's set up; otherwise by keyword.
   async search(query, k = 5) {
     const q = String(query || '').trim();
     if (!q) return 'Empty query.';
+    await this.ensure();
     if (this.pinecone && !RULE_NUMBER.test(q)) {
       try {
         const hits = await this.pinecone.search(q, k);
@@ -94,7 +128,7 @@ export class Rules {
           return hits.map((h) => clip(h.text)).join('\n\n');
         }
       } catch (e) {
-        if (!this.warned) console.log(`[rules] Pinecone search failed, using keyword search: ${e.message.slice(0, 200)}`);
+        if (!this.warned) console.error(`[rules] Pinecone search failed, using keyword search: ${e.message.slice(0, 200)}`);
         this.warned = true;
       }
     }
@@ -104,7 +138,7 @@ export class Rules {
 
   keywordSearch(query, k = 5) {
     if (!this.loaded) {
-      return 'The Comprehensive Rules file is not loaded on this Sprite. Answer from your own rules knowledge, and tell the player you are not 100% sure.';
+      return "The Comprehensive Rules couldn't be loaded (no data/rules.txt, and the download failed). Answer from your own rules knowledge, and tell the player you're not 100% sure.";
     }
     const terms = String(query)
       .toLowerCase()

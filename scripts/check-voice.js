@@ -21,7 +21,7 @@ if (!deepgramVia) {
   console.log('✗ Deepgram: not set up (add DEEPGRAM_API_KEY to .env, or a Deepgram connector on the Sprite)');
 } else {
   try {
-    const audio = await voice.speak('Ready for battle.', { persona: 'riker', only: 'deepgram' });
+    const audio = await voice.speak('Ready for battle.', { persona: 'friendly', only: 'deepgram' });
     console.log(`✓ Deepgram speech works via ${deepgramVia} (${audio.length} bytes of audio)`);
     speaks = 'deepgram';
     try {
@@ -60,7 +60,7 @@ if (process.env.ELEVENLABS_API_KEY === '') {
   console.log(`✗ ElevenLabs couldn't list voices: ${st.voiceError}`);
 } else {
   try {
-    const audio = await voice.speak('Ready.', { persona: 'riker', only: 'elevenlabs' });
+    const audio = await voice.speak('Ready.', { persona: 'friendly', only: 'elevenlabs' });
     console.log(`✓ ElevenLabs speech works via ${elevenVia} (${audio.length} bytes of audio)`);
     speaks = 'elevenlabs';
   } catch (e) {
@@ -77,12 +77,12 @@ if (process.env.ELEVENLABS_API_KEY === '') {
 }
 
 if (speaks) {
-  const provider = (await voice.cast('riker'))?.provider || speaks;
+  const provider = (await voice.cast('friendly'))?.provider || speaks;
   console.log(`\nThe cast (${provider === 'elevenlabs' ? 'ElevenLabs' : 'Deepgram Aura-2'}):`);
-  const who = { riker: 'Commander Riker', weird_uncle: 'Your weird uncle', friendly: 'Friendly regular', focused: 'Focused grinder' };
+  const who = { weird_uncle: 'Your weird uncle', friendly: 'Friendly regular', focused: 'Focused grinder' };
   const line = (label, v) => console.log(`   ${label.padEnd(18)} ${v?.name || '?'}${v?.description ? ` (${v.description.slice(0, 90)})` : ''}`);
   for (const [persona, label] of Object.entries(who)) line(label, (await voice.cast(persona))?.opponent);
-  line('The coach', (await voice.cast('riker'))?.coach);
+  line('The coach', (await voice.cast('friendly'))?.coach);
   console.log(provider === 'elevenlabs'
     ? '   To recast someone, set VOICE_OPPONENT_ID or VOICE_COACH_ID in .env.'
     : '   To recast someone, set DEEPGRAM_VOICE_OPPONENT or DEEPGRAM_VOICE_COACH in .env (e.g. aura-2-saturn-en).');

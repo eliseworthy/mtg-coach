@@ -1,18 +1,37 @@
-// The coach's long-term memory of the player. Lives on the Sprite's disk,
-// so it survives sleep and grows game over game. This is the "why Sprites"
-// part of the project: a stateless chatbot can't notice your habits.
+// The coach's long-term memory of the player, in data/profile.json. It grows
+// game over game, so the coach can notice habits that no single chat would.
 import { dataPath, readJSON, writeJSON } from './store.js';
 
 const MAX_LESSONS = 80;
 
+// Under Node it lives in a file. Elsewhere, pass { data, save(data) }: save is
+// called after every change (in order), and flush() waits for the writes.
+const EMPTY = () => ({ lessons: [], games: [], record: { agent: 0, player: 0, draw: 0 } });
+
 export class Profile {
-  constructor(file = dataPath('profile.json')) {
-    this.file = file;
-    this.d = readJSON(file, null) || { lessons: [], games: [], record: { agent: 0, player: 0, draw: 0 } };
+  constructor(source = dataPath('profile.json')) {
+    if (typeof source === 'string') {
+      this.file = source;
+      this.d = readJSON(source, null) || EMPTY();
+    } else {
+      this.sink = source.save;
+      this.d = source.data || EMPTY();
+    }
+    this.d.lessons ||= [];
+    this.d.games ||= [];
+    this.d.record ||= { agent: 0, player: 0, draw: 0 };
+    this.pending = Promise.resolve();
   }
 
   save() {
-    writeJSON(this.file, this.d);
+    if (this.file) return writeJSON(this.file, this.d);
+    const snapshot = JSON.parse(JSON.stringify(this.d));
+    this.pending = this.pending.then(() => this.sink(snapshot)).catch((e) => console.error('[profile] save failed:', e.message));
+    return this.pending;
+  }
+
+  flush() {
+    return this.pending;
   }
 
   addLesson(text, category = 'habit', gameId = null) {

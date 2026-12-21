@@ -2,177 +2,250 @@
 
 *A commander for your games of Commander, holding the rank of Commander.*
 
-**A Magic: The Gathering sparring partner that plays one of your real Commander decks against you, talks across the table, coaches you as you go, and remembers how you play from one game to the next. It lives on its own Fly.io Sprite.**
+**A Magic: The Gathering sparring partner. It plays one of your real Commander decks against you while you play yours in paper, talks across the table, coaches you as you go, and remembers how you play from one game to the next.**
 
-You play a deck in paper. Commander William T. Riker plays another one on screen: he shuffles, draws, keeps his hand hidden, pays his mana, attacks, and asks how you'd like to block. You call out your plays out loud, and he answers out loud. A coach with a different voice flags your mistakes, answers "what should I do here?", and can see your hand when you share it. Riker never can. When the game ends, Riker writes notes on your habits ("taps out on your own turn while holding instants"), and the next game he plays and coaches with them.
+Your opponent shuffles, draws, keeps its hand hidden, pays its mana, attacks and asks how you block. You call out your plays, by typing or out loud. A coach flags your mistakes, answers "what should I do here?", and can see your hand when you share it; your opponent never can. When a game ends, the coach writes notes on your habits ("taps out on your own turn while holding instants") and uses them in the next game.
 
-Built during [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/).
+It began as an entry in [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/), where it took second place.
+
+There are two ways to run it:
+
+- **The web app**: the full table in a browser, with voice, card art, a private coach and player profiles. Host it on Cloudflare for other people, with Google sign-in, or run it on your own computer.
+- **The MCP server** (`src/mcp.js`): Claude itself is the Opponent, in the Claude desktop app or any MCP client. See [Play inside Claude](#play-inside-claude).
 
 ---
 
 ## What you can do
 
-- **Play a real deck against it.** Paste any decklist (Moxfield, MTGA, MTGO or Archidekt text). The agent plays it with real rules tracking, and every card it plays appears in a holo viewer with its art.
-- **Talk instead of typing.** Click the mic, hold **Space**, or turn on **Hands-free**. Hands-free follows table talk: on your turn it gathers everything you say, through pauses as long as you need to tap lands and read cards, and sends when you hand off ("go", "your turn", "I'm done"), ask a question, or declare attackers. When Riker asks you something ("Blocks?"), your answer goes after a normal pause. Speech recognition is primed with the card names in your game, so "Talrand, Sky Summoner" doesn't come out as "tall Rand".
-- **Get coached privately.** Add the cards in your hand to the hand panel, then ask the coach. The coach sees your hand. Your opponent's instructions never include it.
-- **Get rulings with rule numbers.** The full Comprehensive Rules live in Pinecone. Riker and the coach search them by meaning, so a plain-language question ("if I enchant your creature, do I have to pay extra?") finds the right rule (702.21, ward), and they cite the rule that settles it.
-- **Choose how much coaching you want:** off, only when you ask, light (big mistakes only) or heavy (a review after every turn).
-- **Choose who you're playing:**
-  - **Commander Riker**: poker face, calculated risks, the occasional trombone story.
-  - **Riker & his Imzadi**: you're Deanna Troi. Expect light, PG flirting with your counselor.
-  - **Your weird uncle**: playing since 1993, calls every mana creature "a dork", and almost tells the laundromat story.
-  - **Friendly game-store regular** or **Focused grinder**.
-- **Turn on learning mode** to see what cards mean. Click any card and a panel beside it explains its keywords in plain English, its always-on abilities, what's true of it right now (tapped, arrived this turn, its size with counters), and what it does when it attacks or blocks. Creatures on the battlefield get tags like "Flying · Deathtouch", so you don't walk into a blocker you forgot about.
-- **Never miss Riker's instants.** When he casts an instant or sorcery, it fills the screen for a few seconds, says whether it was on your turn and what it targets, and then waits in a "Spells cast" strip on his side of the table. Click it to look again.
-- **Your mana is tapped for you.** Say "I cast Swords to Plowshares" and the app works out which of your lands and mana rocks pay for it (basics for colors, Sol Ring for generic, creatures and Treasures last), taps them, and tells you if you can't afford it. Say what you tapped if you'd rather choose ("tapping Plains and Sol Ring"). Your lands untap when Riker passes the turn.
-- **Counters are tracked on the cards:** +1/+1, -1/-1, loyalty and the rest show as badges, with each creature's current size. Hover over the card in the viewer to see it full size.
-- **See what it remembers.** "What the coach remembers" shows your record, recent games and every note it has taken on your play.
+- **Play a real deck against it.** Paste any decklist (Moxfield, MTGA, MTGO or Archidekt text). It plays through a rules-tracking engine (one land a turn, summoning sickness, commander tax, honest mana), and every card it plays appears in the viewer with its art.
+- **Talk instead of typing.** Click the mic, hold **Space**, or turn on **Hands-free**, which listens through long pauses while you tap lands and read cards, and sends when you hand off ("go", "your turn"). Speech recognition is primed with the card names in your game.
+- **Get coached privately.** Add the cards in your hand to the hand panel, then ask the coach. Your opponent's instructions never include your hand.
+- **Your mana is tapped for you.** "I cast Swords to Plowshares" taps the likeliest sources, or tells you you can't afford it.
+- **Never miss an instant.** Your opponent's spells fill the screen for a moment, then wait in a "Spells cast" strip.
+- **Learning mode** explains keywords and always-on abilities in plain English, and tags creatures with what matters in combat.
+- **Get rulings with rule numbers**, from the Comprehensive Rules (searched by meaning, with Pinecone).
+- **Choose who you're playing:** a friendly game-store regular, a focused grinder, or your weird uncle (playing since 1993).
+- **Your profile** keeps your record and win rate, streaks, how you do with each deck and against each of your opponent's decks, every game (read it back, or resume one you didn't finish), your saved decks, and the coach's notes on you.
 
-## How it works
+## Play on your own computer
 
-```
- You + your paper deck                     Fly.io Sprite "mtg-coach" (a persistent Linux VM)
- ┌──────────────────────┐  HTTPS   ┌─────────────────────────────────────────────────────┐
- │ Browser (laptop or   │ ───────▶ │ server.js       Node, zero dependencies             │
- │ phone at the table)  │ ◀─────── │ ├ agent.js      Riker: Claude + 30 game tools ──────┼─▶ Sprites gateway ─▶ Anthropic connector ─▶ Claude
- │  chat, board, cards  │          │ ├ coach.js      the private coach ──────────────────┼─▶      ″          ─▶ Anthropic connector
- │  mic + speakers      │          │ ├ voice.js      speech in and out ──────────────────┼─▶      ″          ─▶ Deepgram connector (Nova-3, Aura-2)
- └──────────────────────┘          │ ├ game.js       engine for the agent's cards        │
-                                   │ ├ cards.js      card text + images ─────────────────┼─▶ Scryfall
-                                   │ ├ rules.js      rules search by meaning ────────────┼─▶      ″          ─▶ Pinecone connector
-                                   │ └ profile.js    the coach's notes on you            │
-                                   │                                                     │
-                                   │ data/  games/  profile.json  cards.json  tts/       │ ← survives sleep
-                                   └─────────────────────────────────────────────────────┘
-```
+You need [Node.js](https://nodejs.org) 18 or newer and an [Anthropic API key](https://platform.claude.com). Voice needs a Deepgram key (ElevenLabs is optional).
 
-**Claude decides and talks. The Sprite keeps score, enforces the rules and remembers.**
+1. Put your keys in a file named `.env` in this folder (see `.env.example`):
 
-- **The engine is the source of truth.** Claude can't draw, play or move a card except through a tool (`play_land`, `cast_spell`, `attack`, `reveal_until`, …). The engine rejects anything illegal, like a second land drop, a spell it can't pay for, or an attack with a summoning-sick creature, and Claude reads the error and corrects itself. It can't cheat or lose track of its hand.
-- **Paper on your side, digital on its side.** A full Commander rules engine takes years (see Forge or XMage), so this project doesn't try to build one. You narrate your side, the agent records it, and you can correct it in chat like you would a friend.
-- **Hidden information stays hidden.** Riker's instructions never include your hand, and the coach never uses Riker's hidden cards. Each gets its own view of the game.
-- **Each character has a voice.** On the Sprite, Deepgram Aura-2 does the speaking: Zeus for Riker, Atlas for the uncle, Harmonia for the coach. Run locally with an ElevenLabs key and it uses ElevenLabs instead.
+   ```
+   ANTHROPIC_API_KEY=your-anthropic-key
+   DEEPGRAM_API_KEY=your-deepgram-key
+   ```
 
-## Why a Sprite
+2. Start it:
 
-- **It remembers you.** The coach's notebook (`data/profile.json`) and every game sit on the Sprite's disk and grow game after game. A stateless chatbot can't notice that you've made the same misplay three games in a row.
-- **Nothing gets lost.** The game is saved after every message, so you can close the laptop mid-game and pick it up tomorrow. The Sprite sleeps when nobody's playing and wakes up with everything where you left it.
-- **No API keys on the machine.** Every outside service goes through **Sprites connectors**:
-  - **Anthropic:** every Claude call, for both Riker and the coach.
-  - **Deepgram:** listening (`/v1/listen`, Nova-3 with card-name keyterms) and speaking (`/v1/speak`, Aura-2).
-  - **Pinecone:** the Comprehensive Rules, one document per rule and glossary entry, embedded by Pinecone itself (llama-text-embed-v2) and searched by meaning.
-  - **ElevenLabs** (a custom connector): character voices. Fly's built-in ElevenLabs connector is for voice agents, so a custom one carries text-to-speech.
+   ```bash
+   npm start
+   ```
 
-  The Sprite calls `https://api.sprites.dev/v1/gateway/<provider>/<connection>/…` with no auth header, and the gateway adds the key. The app finds both connectors by itself from `/v1/gateway/list`.
-- **A passcode keeps strangers off your credits.** Set `APP_PASSCODE` and the API refuses anyone without it.
+3. Open http://localhost:8080.
 
----
+With no Google sign-in set up, the app plays for one person, and only answers on this computer (requests from anywhere else get a sign-in-isn't-set-up message). Your games, decks and the coach's notes go in `data/`, the same folder the MCP server uses.
 
-## Run it on a Sprite
+## Host it on Cloudflare
 
-You need a Fly.io account and an Anthropic API key. For voice, a Deepgram key (and optionally ElevenLabs); for rulings, a free Pinecone key.
+Hosted, anyone can sign in with Google and play a few games a day. You pay for the AI time, within a daily limit per player and a monthly budget, and players can chip in through a donation link.
 
-**1. Create the Sprite** (on your computer)
+It runs on Cloudflare:
 
-```bash
-curl -fsSL https://sprites.dev/install.sh | sh
-sprite login
-sprite create mtg-coach
-sprite use mtg-coach
-```
+- **A Worker** answers sign-in and hands each request to the player's own **Durable Object**, which runs their opponent's turns.
+- **D1** is the database: players, games, decks, the coach's notes, spending, the card cache.
+- **R2** holds the rules text and cached voice lines.
+- The page itself is served from `public/`.
 
-**2. Add the connectors** (Fly.io dashboard → your org → **Connectors**)
+### What it costs
 
-- **Anthropic:** add a connection and paste your API key.
-- **Deepgram:** add a connection and paste a project key from console.deepgram.com.
-- **Pinecone:** add a connection and paste an API key from app.pinecone.io.
-- **ElevenLabs (optional):** add a **Custom API** connection: base URL `https://api.elevenlabs.io`, authentication **Custom header** `xi-api-key`, your key. Then put its gateway URL in `.env` as `ELEVENLABS_BASE_URL=…`.
+- **Cloudflare:** the Workers Paid plan, $5 a month, which Durable Objects need. A table this size stays inside what the plan includes.
+- **Claude:** on Claude Sonnet 5.5, a game costs about **$0.30–$0.55** (about $0.41 on average over six real games), because the history of the game is cached between turns.
+- **Voice:** adds roughly **$0.15–$0.35** a game. That's about 3,000–6,000 characters of speech at ElevenLabs' $0.04 per 1,000 (characters included in an ElevenLabs plan cost nothing extra), plus 5–12 minutes of listening at under a cent a minute on Deepgram. Lines the app has spoken before are cached and free.
 
-On each one, open **Access Configuration** and set **Name Prefix** to `mtg-`. Connectors refuse every Sprite until you do.
+The app counts every call: tokens from each Claude response, characters actually spoken, and seconds actually transcribed. It prices them at list rates, so its numbers are slightly pessimistic.
 
-**3. Clone and check** (inside the Sprite)
+### 1. Make a Google sign-in client
+
+In the [Google Cloud console](https://console.cloud.google.com):
+
+1. Create a project (or pick one).
+2. Open **Google Auth Platform**, click **Get started**, and fill in the app name and a support email. For **Audience**, choose **External**.
+3. Under **Clients**, click **Create client** and choose **Web application**. You'll add the redirect URI in step 4, once you know your address.
+4. Copy the **Client ID** and **Client secret**. Google shows the secret once.
+5. Under **Audience**, click **Publish app** so anyone can sign in, not just test users. The app asks only for name, email and profile picture, which doesn't need Google's verification.
+
+### 2. Set up Cloudflare
+
+You need a Cloudflare account on the **Workers Paid** plan (Dashboard → **Workers & Pages** → **Plans**). Then, in Terminal, in this folder:
 
 ```bash
-sprite console
-git clone https://github.com/<you>/mtg-coach && cd mtg-coach
-npm test              # offline tests with a mock model
-npm run check-llm     # a real Claude call through the connector
-npm run check-voice   # Deepgram speaks a line, then transcribes it
+npm install
+npx wrangler login
+npx wrangler d1 create mtg-coach
 ```
 
-If a check fails, it prints what it can see on the gateway. A missing Name Prefix is the usual cause.
-
-**4. Load the rules into Pinecone** (once; about a minute)
+The last command prints a `database_id`. Open `wrangler.jsonc` and paste it in place of `PUT-YOUR-DATABASE-ID-HERE`. Then:
 
 ```bash
-npm run load-rules    # downloads the newest Comprehensive Rules, creates the index, uploads, tests
-npm run check-rules   # a few rules questions and what comes back
+npx wrangler r2 bucket create mtg-coach
+npm run db:migrate
+npm run deploy
 ```
 
-**5. Set a passcode and run it as a Service** (still inside the Sprite)
+`npm run deploy` prints your address, like `https://mtg-coach.YOUR-NAME.workers.dev`.
+
+### 3. Add your keys
+
+Each of these asks you to paste a value (it's never shown or stored in this folder):
 
 ```bash
-echo "APP_PASSCODE=pick-something" >> .env
-sprite-env services create mtg-coach --cmd node --args "$PWD/server.js"
+npx wrangler secret put ANTHROPIC_API_KEY
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+npx wrangler secret put ADMIN_EMAILS
+npx wrangler secret put DEEPGRAM_API_KEY
 ```
 
-A Service starts again whenever the Sprite wakes. After pulling new code, run `sprite-env services restart mtg-coach`.
+- **`ADMIN_EMAILS`**: your Google email (comma-separated for more people). Admins have no limits and see the **Spending** tab in their profile.
+- **Optional:** `ELEVENLABS_API_KEY` for better voices, `PINECONE_API_KEY` for rules search by meaning, and `DONATE_URL` for a donation page (Ko-fi, Buy Me a Coffee, GitHub Sponsors…). The donation link appears on the sign-in page, in profiles, and when someone reaches a limit. Under Wizards of the Coast's Fan Content Policy the app has to stay free to play, so donations can never unlock anything.
 
-**6. Open it** (back on your computer)
+### 4. Finish Google sign-in
+
+In your Google client, under **Authorized redirect URIs**, add your address followed by `/auth/google/callback`, for example `https://mtg-coach.YOUR-NAME.workers.dev/auth/google/callback`. Open your address and sign in.
+
+### 5. Bring your games over (optional)
+
+This copies the games, decks, coach's notes and card cache from a `data/` folder (yours, from local play) into the database:
 
 ```bash
-sprite info                               # shows the URL
-sprite config update --url-auth public    # lets a browser open it; the passcode still protects it
-sprite checkpoint create --comment "working"
+node scripts/export-d1.js data > import.sql
+npx wrangler d1 execute mtg-coach --remote --file import.sql
+npx wrangler r2 object put mtg-coach/rules/rules.txt --file data/rules.txt --remote
 ```
 
-### Playing tips
+The next time an admin signs in, those games and notes move into their account. (Without the last line, the app downloads the rules itself the first time it needs them.)
 
-- **Say what you do, in table talk:** "Island, cast Arcane Signet", "I attack Riker with Talrand", "no blocks". Mention cost reductions, X and free casts ("Hydroid Krasis for X equals 4", "cascading into it for free") so the mana comes out right. Then say "go" or press **Pass the turn**. In hands-free, Enter or a mic click sends what it has gathered so far.
-- **Ask questions:** **Coach me** asks the coach about your options (with your hand, if you've entered it). **Why that play?** asks Riker to explain his last move.
+### 6. Use your domain
+
+Once your domain is in your Cloudflare account (**Domain Registration** → **Register Domains**), add these to `wrangler.jsonc`, with your domain in place of `YOUR-DOMAIN.com`:
+
+```jsonc
+"routes": [{ "pattern": "YOUR-DOMAIN.com", "custom_domain": true }],
+```
+
+and in `"vars"`:
+
+```jsonc
+"PUBLIC_URL": "https://YOUR-DOMAIN.com",
+```
+
+Run `npm run deploy` again, and add `https://YOUR-DOMAIN.com/auth/google/callback` to your Google client's redirect URIs.
+
+### Limits
+
+Set these in `"vars"` in `wrangler.jsonc`, then deploy:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `DAILY_GAMES` | 3 | New games each player can start per day |
+| `DAILY_USER_USD` | 4 | What one player's games may cost per day |
+| `MONTHLY_BUDGET_USD` | 50 | The whole app, per month. New games stop here |
+| `MONTHLY_HARD_CAP_USD` | budget + 20% | Games already going may finish, up to this |
+| `LIMIT_TZ` | America/Los_Angeles | When "today" starts |
+
+At the defaults, $50 a month is roughly 70–120 games, depending on how many players use voice.
+
+### Players' data
+
+Players can forget a single coach's note, delete saved decks, or delete their account and everything in it. `/privacy` explains what's stored, and the sign-in page links to it. Deploying while someone is mid-turn interrupts that turn; the table tells them to say their last move again.
+
+### Running it under Node instead
+
+`npm start` runs the same app under Node, with files in `data/` instead of a database. With `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `PUBLIC_URL` and `ADMIN_EMAILS` in `.env`, it hosts sign-in and limits the same way.
+
+## Play inside Claude
+
+The MCP server lets Claude itself play the Opponent in the Claude desktop app, Claude Code, or any MCP client. It keeps the game on your machine, in the same `data/` folder as local web play.
+
+1. In Terminal, run `which node`. It prints something like `/opt/homebrew/bin/node`.
+2. In the Claude desktop app: **Settings → Developer → Edit Config**.
+3. Add this, replacing `NODE_PATH` with what step 1 printed and `FOLDER` with the full path to this folder:
+
+   ```json
+   {
+     "mcpServers": {
+       "mtg-coach": {
+         "command": "NODE_PATH",
+         "args": ["FOLDER/src/mcp.js"]
+       }
+     }
+   }
+   ```
+
+4. Quit Claude completely and open it again.
+5. Start a new chat and say "Let's play Commander".
+
+Allow the server's tools for good when Claude asks, or a game turns into a lot of clicking. **Claude Code:** `claude mcp add mtg-coach -- node FOLDER/src/mcp.js`. If it doesn't show up, check `~/Library/Logs/Claude/mcp-server-mtg-coach.log`.
+
+In Claude, hidden information is on the honor system: Claude sees its own hand in the `game_state` results, which the app shows folded up.
+
+## Rules search by meaning (optional)
+
+Put a free [Pinecone](https://app.pinecone.io) key in `.env` as `PINECONE_API_KEY`, then load the rules once with `npm run load-rules`. Without it, rules lookups use a keyword search, which handles rule numbers and most plain questions.
+
+## Playing tips
+
+- **Narrate as you play.** It only knows your side of the table from what you tell it. Mention cost reductions, X and free casts ("Hydroid Krasis for X equals 4") so the mana comes out right. Then say "go" or press **Pass the turn**.
 - **Correct it when it's wrong:** "that creature is summoning sick". It fixes the board and carries on.
-- **Bring your decks:** in Moxfield, choose **Export → Copy plain text** and paste it in. Decks are saved for next time unless you untick the box.
+- **Bring your decks:** in Moxfield, choose **Export → Copy plain text** and paste it in.
 
-### Developing
+## Developing
 
-- **Locally:** put `ANTHROPIC_API_KEY` (plus `DEEPGRAM_API_KEY` and optionally `ELEVENLABS_API_KEY`) in `.env`, run `npm start`, and open <http://localhost:8080>.
-- **Without spending tokens:** `MOCK_LLM=1 npm start` uses a scripted fake model.
-- **Tests:** `npm test` (offline, no network).
-- **Recasting voices:** set `DEEPGRAM_VOICE_OPPONENT` / `DEEPGRAM_VOICE_COACH` (any `aura-2-*-en` voice), or `VOICE_OPPONENT_ID` / `VOICE_COACH_ID` for ElevenLabs.
-- **Rules locally:** put `PINECONE_API_KEY` in `.env`. Without Pinecone, rules lookups fall back to keyword search over `data/rules.txt`.
+- `npm test` runs the offline tests: no network, no Claude (a scripted mock model plays instead). They cover the engine, the agent, voice, both storage layers (the D1 one against Node's built-in SQLite), the web app under Node with and without sign-in, and an MCP session.
+- `npm run test:worker` runs the Cloudflare version in Cloudflare's own runtime, locally (local D1, R2 and Durable Objects), and plays a game through it.
+- `MOCK_LLM=1 npm start` runs the web app under Node without spending tokens. `npm run dev` runs the Cloudflare version locally; put its settings in `.dev.vars` (see `.dev.vars.example`).
+- `npm run mcp` runs the MCP server on stdio, the way Claude starts it.
+- `npm run check-llm` and `npm run check-voice` make one real call each.
+
+```
+worker/index.js      Cloudflare: the Worker, and SeatDO (one Durable Object per player)
+wrangler.jsonc       Cloudflare settings: D1, R2, Durable Objects, limits
+migrations/          the D1 database's tables
+server.js            the same web app under Node
+src/web/app.js       sign-in, sessions, and handing requests to a player's seat
+src/web/seat.js      a player's seat: their game, coach and every /api route
+src/storage/d1.js    the database (D1) and files (R2) on Cloudflare
+src/storage/files.js the same, as plain files in data/ under Node
+src/auth.js          Google sign-in (OpenID Connect + PKCE) and signed session cookies
+src/users.js         players, game summaries, stats
+src/usage.js         what each call costs, and the daily and monthly limits
+src/agent.js         the opponent: Claude + the game tools, with cached history
+src/coach.js         the private coach
+src/prompts.js       the opponent's and coach's instructions
+src/voice.js         speech in (Deepgram) and out (ElevenLabs or Deepgram)
+src/mcp.js           the MCP server
+src/table.js         the MCP server's game, decks and table tools
+src/playbook.js      how Claude plays the Opponent in the MCP server
+src/tools.js         the 30 game tools
+src/game.js          engine: zones, turns, mana, combat checks, snapshots
+src/mana.js          what each card taps for, and which sources pay a cost
+src/deck.js          decklist parser
+src/cards.js         Scryfall lookup + cache
+src/rules.js         Comprehensive Rules search
+src/profile.js       the coach's long-term memory of a player
+public/              the table, sign-in screen and profile (no build step)
+scripts/             export-d1 (data/ → D1), rules download and Pinecone loading, checks
+```
 
 ## Known limits
 
-- Claude acts as the rules judge, grounded by the rules it finds in Pinecone, but it can still be wrong about complicated interactions. Correct it in chat.
+- The engine tracks the opponent's cards; your side is what you tell it. It can be wrong about complicated interactions. Correct it in chat.
 - 1v1 only.
-- It only knows your side of the table from what you tell it. Narrate as you play.
-- Tapping your mana is a best guess from each card's text. Mana with strings attached ("spend this mana only on…") is used last and flagged, and pain lands are noted but not taken off your life. Say what you tapped when it matters.
-- Fly's ElevenLabs connector is for ElevenLabs voice agents and doesn't allow text-to-speech, so ElevenLabs voices only work locally with your own key.
-
-## Project layout
-
-```
-server.js            HTTP server + API, background agent runs, passcode
-src/agent.js         Riker: Claude tool-use loop, history trimming, coach/opponent split
-src/coach.js         the private coach (sees your hand, never Riker's)
-src/prompts.js       rules prompt, personalities, coaching levels
-src/tools.js         tool schemas + dispatch
-src/game.js          engine: zones, turns, mana, combat checks, per-viewer snapshots
-src/mana.js          what each card taps for, and which sources pay a cost
-src/voice.js         Deepgram listening + speaking, ElevenLabs, voice casting
-src/gateway.js       finds connectors on the Sprites gateway
-src/llm.js           Anthropic Messages API (connector, or a key locally)
-src/deck.js          decklist parser
-src/cards.js         Scryfall lookup + disk cache
-src/rules.js         Comprehensive Rules: Pinecone search, keyword fallback
-src/pinecone.js      Pinecone documents API (connector, or a key locally)
-src/rules-download.js  finds and downloads the newest rules
-src/profile.js       long-term memory of the player
-scripts/             check-llm, check-voice, fetch-rules, load-rules (+ check-rules)
-public/              UI (vanilla HTML/CSS/JS, bundled OFL fonts)
-data/                everything persistent (gitignored)
-```
+- Tapping your mana is a best guess from each card's text.
 
 ---
 
-Card data and images come from [Scryfall](https://scryfall.com). This is an unofficial fan project. Magic: The Gathering is © Wizards of the Coast. Star Trek and Commander Riker are © Paramount; the Riker personality is an affectionate homage. Neither company produced or endorsed this project. Fonts: Oxanium, Exo 2 and Noto Sans Runic, under the SIL Open Font License.
+Card data and images come from [Scryfall](https://scryfall.com). Commander Commander Commander is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC.

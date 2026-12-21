@@ -1,0 +1,11 @@
+# Settings for `npm run dev` (the Cloudflare version, run locally).
+# Copy to .dev.vars and fill in. Never commit .dev.vars.
+ANTHROPIC_API_KEY=
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+ADMIN_EMAILS=
+SESSION_SECRET=any-long-random-text
+# DEEPGRAM_API_KEY=
+# ELEVENLABS_API_KEY=
+# DONATE_URL=
+# MOCK_LLM=1   (play against the scripted mock, no tokens)

@@ -389,7 +389,7 @@ button.seal-btn { font: 700 18px/1 var(--display); letter-spacing: .06em; paddin
   .turn-num { width: 34px; height: 30px; font-size: 14px; }
   .turn-who { font-size: 13.5px; }
   .top-actions button { font-size: 12px; padding: 5px 9px; }
-  .top-actions #memoryBtn { display: none; }
+  .top-actions .account-name { display: none; }
   .table { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
   .board-col { max-height: 40vh; order: -1; padding: 10px 12px; gap: 10px; }
   .scry { width: 190px; }
@@ -448,4 +448,112 @@ button.seal-btn { font: 700 18px/1 var(--display); letter-spacing: .06em; paddin
   .ring .spin, .ring .sweep-arm, .viewer.flare .ring, .viewer-card img.new, .candle, .mic.on, .mic.busy, .life.low::before, .voice-status::before, .dots::after { animation: none !important; }
   .chip, button, .card-zoom, .spell img { transition: none; }
   .spell-reveal.show .reveal-cards { animation: none; }
+}
+
+/* ---------- sign in ---------- */
+.signin { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 22px; padding: 48px 16px 40px; overflow: auto; }
+.signin-card { margin-top: auto; }
+.signin .fan { margin-bottom: auto; }
+.signin-card { position: relative; width: min(620px, 100%); padding: 44px 48px 34px; text-align: center; background: rgba(16, 16, 46, .8); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid rgba(95, 243, 255, .25); border-radius: 18px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), 0 30px 90px rgba(0, 0, 0, .6), 0 0 80px rgba(110, 72, 255, .18); }
+.signin-card::before, .signin-card::after { content: ''; position: absolute; width: 18px; height: 18px; border-color: var(--brass); border-style: solid; opacity: .85; pointer-events: none; }
+.signin-card::before { top: -1px; left: -1px; border-width: 2px 0 0 2px; border-top-left-radius: 14px; }
+.signin-card::after { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; border-bottom-right-radius: 14px; }
+.signin-emblem { width: 92px; height: 92px; margin: 0 auto 18px; display: grid; place-items: center; border-radius: 50%; border: 1px solid rgba(95, 243, 255, .35); background: radial-gradient(circle, rgba(95, 243, 255, .2), transparent 68%); box-shadow: 0 0 40px rgba(95, 243, 255, .25), inset 0 0 24px rgba(110, 72, 255, .35); }
+.signin-emblem .sigil { width: 46px; height: 42px; }
+.signin h1 { font: 700 38px/1.08 var(--display); letter-spacing: .02em; margin: 0 0 10px; text-shadow: 0 0 24px rgba(95, 243, 255, .35); text-wrap: balance; }
+.signin .lede { font-size: 17px; line-height: 1.65; color: #c2cdf0; margin: 0 auto 26px; max-width: 52ch; }
+.google-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 26px; border-radius: 22px; background: #131314; border: 1px solid #8e918f; color: #e3e3e3; font: 500 15.5px/1.2 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; letter-spacing: .01em; text-decoration: none; transition: box-shadow .15s ease, border-color .15s ease; }
+.google-btn:hover { border-color: #e3e3e3; box-shadow: 0 0 18px rgba(95, 243, 255, .3); }
+.signin .fine { margin: 16px auto 0; max-width: 48ch; }
+.signin .bad { margin-top: 16px; }
+.fine { font-size: 14px; line-height: 1.55; color: var(--muted); }
+.fine a, .fan a { color: var(--cyan); }
+.fan { max-width: 72ch; text-align: center; font-size: 12.5px; line-height: 1.5; color: #7c88b4; margin: 0; }
+
+/* ---------- account button ---------- */
+button.account { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; border-radius: 999px; }
+.avatar { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; flex: none; border: 1px solid rgba(95, 243, 255, .45); }
+.avatar.initials { display: inline-grid; place-items: center; font: 700 11.5px/1 var(--display); color: #03141c; background: linear-gradient(135deg, #a8faff, var(--cyan-2)); }
+.avatar.big { width: 52px; height: 52px; font-size: 18px; }
+
+/* ---------- profile ---------- */
+.profile { width: min(760px, 94vw); max-height: 88vh; }
+.profile .memory-inner { display: flex; flex-direction: column; max-height: 88vh; padding: 24px 28px 18px; }
+.profile-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.who-line { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.who-line h2 { margin: 0; }
+.who-line .email { margin: 2px 0 0; color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; }
+.tabs { display: flex; gap: 4px; margin: 18px 0 4px; border-bottom: 1px solid rgba(61, 255, 176, .2); }
+.tabs button { background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 9px 12px; color: var(--muted); white-space: nowrap; box-shadow: none; }
+.tabs button:hover { color: var(--text); box-shadow: none; }
+.tabs button[aria-selected="true"] { color: var(--emerald-text); border-bottom-color: var(--emerald); }
+.profile-body { overflow: auto; padding: 14px 2px 8px; min-height: 200px; }
+.record { font-size: 17.5px; line-height: 1.5; margin: 4px 0 14px; color: #d4dcf6; }
+.record strong { font: 700 24px/1 var(--display); color: var(--text); margin-right: 2px; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 0 0 6px; }
+.stats div { padding: 10px 12px; border: 1px solid rgba(95, 243, 255, .16); border-radius: 10px; background: rgba(20, 24, 64, .5); }
+.stats dt { font: 600 12.5px var(--display); letter-spacing: .03em; color: var(--muted); }
+.stats dd { margin: 3px 0 0; font-size: 15px; color: var(--text); }
+.tbl { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+.tbl th { text-align: left; font: 600 12.5px var(--display); letter-spacing: .03em; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid rgba(95, 243, 255, .18); }
+.tbl td { padding: 7px 8px; border-bottom: 1px solid rgba(95, 243, 255, .08); color: #d4dcf6; vertical-align: top; }
+.tbl .n { text-align: right; font-variant-numeric: tabular-nums; }
+.tbl small { color: var(--muted); }
+.today { margin: 18px 0 4px; color: var(--emerald-text); }
+.pill { display: inline-block; font: 600 12px/1 var(--display); letter-spacing: .03em; padding: 4px 9px; border-radius: 999px; border: 1px solid rgba(154, 168, 214, .45); color: var(--muted); }
+.pill.won { color: #03141c; background: var(--emerald); border-color: var(--emerald); }
+.pill.lost { color: var(--plasma-text); border-color: rgba(255, 61, 139, .55); }
+.pill.live { color: var(--cyan); border-color: rgba(95, 243, 255, .6); }
+button.small { font-size: 12.5px; padding: 4px 10px; }
+.memory .game-list, .memory .deck-list, .memory .notes, .memory .past-lines { list-style: none; padding: 0; margin: 0; }
+.game-row { display: flex; gap: 14px; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid rgba(95, 243, 255, .1); }
+.game-title { font: 600 15.5px/1.3 var(--display); letter-spacing: .02em; color: var(--text); }
+.vs { color: var(--muted); font-weight: 500; }
+.game-meta { font-size: 13.5px; color: var(--muted); margin: 2px 0 0; }
+.game-summary { margin: 6px 0 0; font-size: 14.5px; color: #c2cdf0; max-width: 62ch; }
+.game-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex: none; }
+.game-actions { display: flex; gap: 6px; }
+.deck-list li { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid rgba(95, 243, 255, .1); }
+.deck-list li span { flex: 1; }
+.deck-list small { color: var(--muted); }
+.notes li { display: flex; align-items: baseline; gap: 8px; padding: 8px 0; border-bottom: 1px solid rgba(61, 255, 176, .1); color: #d4dcf6; }
+.notes .note-text { flex: 1; }
+.notes small { color: var(--muted); white-space: nowrap; }
+.profile .cat, .notes .cat { font: 600 11.5px var(--display); letter-spacing: .04em; color: #03141c; background: var(--emerald); border-radius: 999px; padding: 2px 7px; flex: none; }
+.meter { height: 10px; border-radius: 999px; background: rgba(95, 243, 255, .1); border: 1px solid rgba(95, 243, 255, .25); overflow: hidden; margin: 0 0 8px; }
+.meter span { display: block; height: 100%; background: linear-gradient(90deg, var(--emerald), var(--cyan)); }
+.profile-foot { display: flex; align-items: center; gap: 14px; padding-top: 12px; margin-top: 6px; border-top: 1px solid rgba(61, 255, 176, .15); font-size: 14px; }
+.profile-foot a { color: var(--muted); }
+.profile-foot .spacer { flex: 1; }
+button.link.danger { color: var(--plasma-text); font-size: 13.5px; }
+.past-game { width: min(720px, 94vw); }
+.past-game .memory-inner { max-height: 86vh; overflow: auto; }
+.past-lines { margin: 14px 0; display: flex; flex-direction: column; gap: 8px; }
+.past-lines .line { display: grid; grid-template-columns: 120px 1fr; gap: 10px; font-size: 14.5px; color: #d4dcf6; }
+.past-lines .who { font: 600 13px/1.5 var(--display); letter-spacing: .02em; color: var(--muted); }
+.past-lines .user .who { color: var(--cyan); }
+.past-lines .opponent .who { color: var(--plasma-text); }
+.past-lines .coach .who { color: var(--emerald-text); }
+.past-lines .private { opacity: .85; }
+.past-lines .system { font-style: italic; color: var(--muted); }
+.past-game .log ol { font-size: 13px; color: var(--muted); max-height: 260px; overflow: auto; }
+
+/* ---------- limits ---------- */
+.limit-banner { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 30; width: min(560px, calc(100vw - 28px)); padding: 16px 20px; border-radius: 14px; background: rgba(14, 14, 40, .96); border: 1px solid rgba(214, 178, 94, .6); box-shadow: 0 20px 60px rgba(0, 0, 0, .6), 0 0 30px rgba(214, 178, 94, .18); }
+.limit-banner p { margin: 0 0 12px; line-height: 1.5; }
+.limit-actions { display: flex; align-items: center; gap: 12px; justify-content: flex-end; }
+.limit-actions .donate { color: #03141c; background: linear-gradient(135deg, #f3dc9c, var(--brass)); border-radius: 8px; padding: 7px 14px; font: 600 13.5px var(--display); text-decoration: none; }
+@media (prefers-reduced-motion: reduce) { .google-btn { transition: none; } }
+@media (max-width: 900px) {
+  .signin { padding: 24px 14px 32px; }
+  .signin-card { padding: 30px 22px 26px; }
+  .signin h1 { font-size: 30px; }
+  .signin-emblem { width: 72px; height: 72px; margin-bottom: 14px; }
+  .profile .memory-inner { padding: 20px 18px 14px; }
+  .profile .tabs { overflow-x: auto; scrollbar-width: none; }
+  .stats { grid-template-columns: 1fr 1fr; }
+  .game-row { flex-direction: column; gap: 8px; }
+  .game-side { flex-direction: row; align-items: center; justify-content: space-between; }
+  .past-lines .line { grid-template-columns: 1fr; gap: 0; }
+  .profile-foot { flex-wrap: wrap; }
 }

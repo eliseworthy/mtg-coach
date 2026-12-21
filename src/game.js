@@ -112,7 +112,7 @@ export class Game {
   }
 
   side(who) {
-    if (who === 'player' || who === 'human' || who === 'opponent') return 'human';
+    if (who === 'player' || who === 'human') return 'human';
     return 'agent';
   }
 
@@ -523,7 +523,7 @@ export class Game {
   changeLife(who, amount, reason = '') {
     const side = this.side(who);
     this.s[side].life += amount;
-    const label = side === 'agent' ? 'Agent' : this.s.playerName;
+    const label = side === 'agent' ? 'Opponent' : this.s.playerName;
     const msg = this.log(side === 'agent' ? 'agent' : 'player', `${label} ${amount >= 0 ? 'gained' : 'lost'} ${Math.abs(amount)} life${reason ? ` (${reason})` : ''} → ${this.s[side].life}`);
     return this.s[side].life <= 0 ? `${msg}. That's 0 or less — the game is over unless something says otherwise.` : msg;
   }
@@ -817,7 +817,8 @@ export class Game {
     this.s.over = true;
     this.s.winner = winner;
     this.s.summary = summary;
-    return this.log('game', `game over — winner: ${winner}. ${summary || ''}`);
+    const who = winner === 'agent' ? 'the Opponent (you)' : winner === 'player' ? this.s.playerName : 'draw';
+    return this.log('game', `game over — winner: ${who}. ${summary || ''}`);
   }
 
   // Every card name in this game (for refreshing the card cache).
@@ -885,10 +886,11 @@ export class Game {
         .map(([n, k]) => `${n}: ${k}`)
         .join(', ') || 'none';
     const whose = s.active === 'agent' ? 'YOUR turn' : s.active === 'human' ? `${s.playerName}'s turn` : 'pre-game';
-    const recent = s.log.slice(-14).map((l) => `  T${l.turn} ${l.who}: ${l.text}`).join('\n') || '  (nothing yet)';
+    const who = (w) => (w === 'agent' ? 'you' : w === 'player' ? s.playerName : w);
+    const recent = s.log.slice(-14).map((l) => `  T${l.turn} ${who(l.who)}: ${l.text}`).join('\n') || '  (nothing yet)';
     return [
-      `Turn ${s.turn} — ${whose}${s.active === 'agent' ? ` — land drop ${s.landPlayed ? 'USED' : 'available'}` : ''}${s.bottomOwed ? ` — you still owe ${s.bottomOwed} card(s) to the bottom (mulligan)` : ''}${s.over ? ` — GAME OVER (winner: ${s.winner})` : ''}`,
-      `YOU (agent, ${a.deckName}): life ${a.life} | hand ${a.hand.length} | library ${a.library.length} | commander tax: ${tax('agent')} | commander damage taken: ${cmdDmg('agent')}`,
+      `Turn ${s.turn} — ${whose}${s.active === 'agent' ? ` — land drop ${s.landPlayed ? 'USED' : 'available'}` : ''}${s.bottomOwed ? ` — you still owe ${s.bottomOwed} card(s) to the bottom (mulligan)` : ''}${s.over ? ` — GAME OVER (winner: ${s.winner === 'agent' ? 'you' : s.winner})` : ''}`,
+      `YOU (the Opponent, ${a.deckName}): life ${a.life} | hand ${a.hand.length} | library ${a.library.length} | commander tax: ${tax('agent')} | commander damage taken: ${cmdDmg('agent')}`,
       this.zoneBlock('Command zone', a.command),
       this.zoneBlock('Battlefield', a.battlefield, { sick: true }),
       this.manaLine('agent'),

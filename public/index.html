@@ -15,10 +15,28 @@
     <div id="turnInfo" class="turn-info"></div>
     <div class="top-actions">
       <button type="button" id="learnToggle" class="ghost toggle" title="Click a card to see what its keywords and always-on abilities mean, and tag creatures with what matters in combat"></button>
-      <button id="memoryBtn" class="ghost">What the coach remembers</button>
       <button id="newGameBtn" class="ghost">New game</button>
+      <button type="button" id="accountBtn" class="ghost account hidden" aria-haspopup="dialog">Profile</button>
     </div>
   </header>
+
+  <!-- Sign in -->
+  <section id="signin" class="signin hidden">
+    <div class="signin-card">
+      <div class="signin-emblem" aria-hidden="true"><span class="sigil"></span></div>
+      <h1>Commander Commander Commander</h1>
+      <p class="name-note">Your commander for games of Commander, holding the rank of Commander.</p>
+      <p class="lede">Play 1v1 Commander with your paper cards against an opponent who runs one of your decks on screen. Call out your plays, ask for advice, and it remembers your games, so the coaching gets sharper every time you sit down.</p>
+      <div id="signinAction">
+        <a class="google-btn" href="/auth/google">Sign in with Google</a>
+        <p class="fine">Free to play, a few games a day. The table runs on donations: a game costs about 50¢ in AI time. <a id="signinDonate" class="hidden" href="#" target="_blank" rel="noopener">Chip in</a></p>
+      </div>
+      <p id="signinBlocked" class="fine hidden">Sign-in isn't set up on this server, so it only plays on the computer it runs on. Open it there at http://localhost:8080.</p>
+      <p id="signinError" class="bad hidden" role="alert"></p>
+      <p class="fine">Signing in saves your name, email, decks and games so the coach can remember you. <a href="/privacy">How your data is used</a></p>
+    </div>
+    <p class="fan">Commander Commander Commander is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC. Card images from Scryfall.</p>
+  </section>
 
   <!-- Setup -->
   <section id="setup" class="setup hidden">
@@ -74,8 +92,6 @@
               <option value="friendly">Friendly game-store regular</option>
               <option value="weird_uncle">Your weird uncle (playing since 1993)</option>
               <option value="focused">Focused grinder</option>
-              <option value="riker">Commander Riker (Star Trek homage)</option>
-              <option value="riker_imzadi">Riker &amp; his Imzadi (you're Deanna Troi)</option>
             </select>
           </label>
         </div>
@@ -198,14 +214,38 @@
     </aside>
   </main>
 
-  <!-- Memory -->
-  <dialog id="memory" class="memory">
-    <form method="dialog" class="memory-inner">
-      <h2>What the coach remembers</h2>
-      <div id="memoryBody"></div>
-      <button class="ghost">Close</button>
-    </form>
+  <!-- Profile -->
+  <dialog id="profile" class="memory profile" aria-labelledby="profileWho">
+    <div class="memory-inner">
+      <div class="profile-head">
+        <div id="profileWho" class="who-line"></div>
+        <button type="button" id="profileClose" class="ghost" aria-label="Close">Close</button>
+      </div>
+      <nav id="profileTabs" class="tabs" aria-label="Profile">
+        <button type="button" data-tab="overview" aria-selected="true">Record</button>
+        <button type="button" data-tab="games">Games</button>
+        <button type="button" data-tab="decks">Decks</button>
+        <button type="button" data-tab="notes">Coach's notes</button>
+        <button type="button" data-tab="admin" id="adminTab" class="hidden">Spending</button>
+      </nav>
+      <div id="profileBody" class="profile-body"></div>
+      <footer class="profile-foot">
+        <a href="/privacy" target="_blank" rel="noopener">How your data is used</a>
+        <span class="spacer"></span>
+        <button type="button" id="deleteAccountBtn" class="link danger">Delete my account</button>
+        <button type="button" id="signOutBtn" class="ghost">Sign out</button>
+      </footer>
+    </div>
   </dialog>
+
+  <dialog id="pastGame" class="memory past-game">
+    <div class="memory-inner">
+      <div id="pastGameBody"></div>
+      <button type="button" id="pastGameClose" class="ghost">Close</button>
+    </div>
+  </dialog>
+
+  <div id="limitBanner" class="limit-banner hidden" role="alert"></div>
 
   <script type="module" src="/app.js"></script>
   <div id="cardZoom" class="card-zoom" aria-hidden="true"><img alt=""><div class="zoom-counters"></div></div>

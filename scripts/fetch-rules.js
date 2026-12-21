@@ -11,7 +11,7 @@ try {
   const r = new Rules();
   console.log(`✓ Saved ${kb} KB from ${url}`);
   console.log(`  ${r.entries.length} rules and glossary entries.`);
-  console.log(`  Next: npm run load-rules (puts them in Pinecone), then restart the app.`);
+  console.log(`  Optional: npm run load-rules puts them in Pinecone for search by meaning.`);
 } catch (e) {
   console.log(`✗ ${e.message}`);
   process.exit(1);

@@ -1,4 +1,4 @@
-// Tools the model uses to act. Every change to the agent's cards goes
+// Tools Claude uses to play. Every change to the Opponent's cards goes
 // through the engine, so the game state can't drift from what Claude says.
 const str = (description) => ({ type: 'string', description });
 const num = (description) => ({ type: 'integer', description });
@@ -55,12 +55,12 @@ export const TOOLS = [
     from: zone('Where it is now (needed if it is in your library).'),
     position: { type: 'string', enum: ['top', 'bottom'], description: 'For library: top or bottom.' },
     tapped: bool('For battlefield: enters tapped.'),
-    side: { type: 'string', enum: ['agent', 'player'], description: 'Whose card. Default: agent (yours).' },
+    side: { type: 'string', enum: ['you', 'player'], description: 'Whose card. Default: you (yours).' },
   }, ['card', 'to']),
   tool('set_tapped', 'Tap or untap permanents (yours, or the player\'s recorded ones with side="player").', {
     cards: list('Card ids.'),
     tapped: bool('true = tap, false = untap.'),
-    side: { type: 'string', enum: ['agent', 'player'] },
+    side: { type: 'string', enum: ['you', 'player'] },
   }, ['cards', 'tapped']),
   tool('add_counters', 'Put counters on permanents (yours or the player\'s), or remove them with a negative amount. Use it for every +1/+1, -1/-1, loyalty, shield, oil or other counter; +1/+1 and -1/-1 cancel out automatically.', {
     cards: { type: 'array', items: { type: 'string' }, description: 'Card ids, e.g. ["c12"], or several for "each creature you control".' },
@@ -70,7 +70,7 @@ export const TOOLS = [
   tool('set_card_note', 'Attach a note to a permanent: damage marked, auras/equipment attached, "animated 3/3", "goaded". (Counters go through add_counters.) Empty note clears it.', {
     card: str('Card id.'),
     note: str('The note, e.g. "equipped with c40 Swiftfoot Boots".'),
-    side: { type: 'string', enum: ['agent', 'player'] },
+    side: { type: 'string', enum: ['you', 'player'] },
   }, ['card', 'note']),
   tool('create_tokens', 'Create tokens on your battlefield.', {
     name: str('Token name, e.g. "Treasure" or "Saproling".'),
@@ -97,9 +97,9 @@ export const TOOLS = [
     type: str('Card type to stop at: creature, artifact, instant, nonland, ...'),
     to: zone('Where the cards go. Default exile.'),
   }, ['type']),
-  tool('change_control', "Move a card between players: the player assimilates/steals one of your cards (to='player'), or you take one of theirs (to='agent'). Finds it on the battlefield, in exile, in a graveyard, etc. It remembers the owner, so it goes back to the right graveyard later.", {
+  tool('change_control', "Move a card between players: the player assimilates/steals one of your cards (to='player'), or you take one of theirs (to='you'). Finds it on the battlefield, in exile, in a graveyard, etc. It remembers the owner, so it goes back to the right graveyard later.", {
     card: str('Card id (c12 / p7) or name.'),
-    to: { type: 'string', enum: ['player', 'agent'], description: 'Who controls it now.' },
+    to: { type: 'string', enum: ['player', 'you'], description: 'Who controls it now.' },
     note: str('Counters or changes, e.g. "+1/+1 counter, Borg artifact creature".'),
     tapped: bool('Enters tapped.'),
   }, ['card', 'to']),
@@ -107,12 +107,12 @@ export const TOOLS = [
 
   // --- both players ---
   tool('change_life', 'Change a life total. Negative to lose life.', {
-    player: { type: 'string', enum: ['agent', 'player'] },
+    player: { type: 'string', enum: ['you', 'player'] },
     amount: num('Change, e.g. -3 or 2.'),
     reason: str('Why.'),
   }, ['player', 'amount']),
   tool('commander_damage', 'Record combat damage dealt by a commander (also reduces life — do not call change_life for the same damage).', {
-    to: { type: 'string', enum: ['agent', 'player'], description: 'Who took the damage.' },
+    to: { type: 'string', enum: ['you', 'player'], description: 'Who took the damage.' },
     commander: str('Commander name.'),
     amount: num('Damage dealt.'),
   }, ['to', 'commander', 'amount']),
@@ -163,7 +163,7 @@ export const TOOLS = [
     category: { type: 'string', enum: ['habit', 'blind_spot', 'strength', 'goal', 'deck'], description: 'Kind of note.' },
   }, ['lesson', 'category']),
   tool('end_game', 'The game is over (life 0, 21 commander damage, decking, concession). Records the result and lessons in your long-term memory.', {
-    winner: { type: 'string', enum: ['agent', 'player', 'draw'] },
+    winner: { type: 'string', enum: ['you', 'player', 'draw'], description: 'you = you won, player = they won.' },
     summary: str('Two sentences: how the game went and what decided it.'),
     lessons: list('1–3 lessons for the player from this game.'),
   }, ['winner', 'summary']),
@@ -243,8 +243,9 @@ export async function runTool({ game, cards, rules, profile }, name, input) {
       profile.addLesson(input.lesson, input.category, g.s.id);
       return 'Saved to long-term memory.';
     case 'end_game': {
-      const msg = g.endGame(input.winner, input.summary);
-      profile.recordGame(g.s, input.winner, input.summary, input.lessons || []);
+      const winner = input.winner === 'player' || input.winner === 'draw' ? input.winner : 'agent'; // 'you' (or the old 'agent')
+      const msg = g.endGame(winner, input.summary);
+      profile.recordGame(g.s, winner, input.summary, input.lessons || []);
       return `${msg} Result and ${input.lessons?.length || 0} lesson(s) saved.`;
     }
     default:

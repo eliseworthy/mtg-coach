@@ -5,7 +5,8 @@ import { TOOLS, runTool } from './tools.js';
 import { systemBlocks } from './prompts.js';
 
 const MAX_STEPS = 18;
-const HISTORY = 48; // messages kept in the context window
+const HISTORY = 48; // messages kept in the context window (at least)
+const WINDOW_STEP = 24; // the window's start moves this many messages at a time
 const MODEL = () => process.env.MODEL || 'claude-sonnet-5-5';
 // Sonnet 5.x thinks by default, and thinking counts toward max_tokens, so
 // leave plenty of room. Medium effort keeps table speed reasonable.
@@ -33,13 +34,23 @@ function mergeRoles(msgs) {
   return out;
 }
 
-// Keep the request small and valid:
-// - Only the newest snapshot matters, so older ones are stripped.
+const isSnapshot = (b) => b.type === 'text' && b.text.trimStart().startsWith('<game_state>');
+
+// Keep the request small, valid and cheap:
+// - Only the newest snapshot matters, so older ones are dropped. A snapshot
+//   is its own block after the player's words, so dropping it never changes
+//   anything before it.
 // - Thinking blocks carry a signature bound to everything before them. Ones
 //   from earlier turns are dropped (the API doesn't need them); ones from the
 //   current turn are kept unchanged, and nothing before them is edited while
 //   the turn is in progress (the history window is fixed at the turn start).
-// - One cache breakpoint at the start of the current turn.
+// - The window of history moves in steps of WINDOW_STEP messages instead of
+//   every turn, so the cached prefix survives for several turns at a time.
+// - Cache points (the API allows 4; the system prompt uses one):
+//   1. the player's words last turn: everything up to there is the same in
+//      this request, so it's read from the cache instead of written again;
+//   2. the player's words this turn, for the same reason next turn;
+//   3. the end of the request, so each tool step reuses the one before.
 export function prepareMessages(messages, { dropAllThinking = false } = {}) {
   let turnStart = -1;
   messages.forEach((m, i) => {
@@ -47,7 +58,8 @@ export function prepareMessages(messages, { dropAllThinking = false } = {}) {
   });
   let start = 0;
   if (turnStart > HISTORY) {
-    start = turnStart - HISTORY;
+    const base = turnStart - HISTORY;
+    start = base - (base % WINDOW_STEP);
     while (start < turnStart && !isCleanStart(messages[start])) start++;
   }
   let msgs = JSON.parse(JSON.stringify(messages.slice(start)));
@@ -63,17 +75,26 @@ export function prepareMessages(messages, { dropAllThinking = false } = {}) {
       if (!m.content.length) m.content = [{ type: 'text', text: '…' }];
     }
     if (i === lastSnapshot || m.role !== 'user' || !Array.isArray(m.content)) return;
+    m.content = m.content.filter((b) => !isSnapshot(b));
     for (const b of m.content) {
+      // Games saved before snapshots had their own block.
       if (b.type === 'text') b.text = b.text.replace(/\n*<game_state>[\s\S]*?<\/game_state>/g, '').trim() || '(earlier message)';
     }
+    if (!m.content.length) m.content = [{ type: 'text', text: '(earlier message)' }];
   });
   msgs = mergeRoles(msgs);
-  // Cache everything up to the start of this turn (stable across the loop).
-  const anchor = msgs.findLastIndex((m) => isCleanStart(m));
-  const target = msgs[anchor >= 0 ? anchor : msgs.length - 1];
-  if (target && Array.isArray(target.content) && target.content.length) {
-    target.content[target.content.length - 1].cache_control = { type: 'ephemeral' };
-  }
+
+  const mark = (m) => {
+    if (!m || !Array.isArray(m.content) || !m.content.length) return;
+    let k = m.content.findLastIndex((b) => b.type === 'text' && !isSnapshot(b));
+    if (k < 0) k = m.content.length - 1;
+    m.content[k].cache_control = { type: 'ephemeral' };
+  };
+  const starts = msgs.map((m, i) => (isCleanStart(m) ? i : -1)).filter((i) => i >= 0);
+  if (starts.length > 1) mark(msgs[starts[starts.length - 2]]);
+  if (starts.length) mark(msgs[starts[starts.length - 1]]);
+  const last = msgs[msgs.length - 1];
+  if (last && Array.isArray(last.content) && last.content.length) last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
   return msgs;
 }
 
@@ -100,7 +121,10 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
   const s = game.s;
   s.messages.push({
     role: 'user',
-    content: [{ type: 'text', text: `${userText}\n\n<game_state>\n${game.agentSnapshot()}\n</game_state>` }],
+    content: [
+      { type: 'text', text: userText },
+      { type: 'text', text: `<game_state>\n${game.agentSnapshot()}\n</game_state>` },
+    ],
   });
 
   const spoken = [];
@@ -151,7 +175,7 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
     const uses = content.filter((b) => b.type === 'tool_use');
     console.log(`[agent] step ${step + 1}: ${secs}s${uses.length ? ` → ${uses.map((u) => u.name).join(', ')}` : ' → reply'}${resp.usage ? ` (in ${resp.usage.input_tokens}, cached ${resp.usage.cache_read_input_tokens || 0}, out ${resp.usage.output_tokens})` : ''}`);
     if (!uses.length) {
-      onStep?.();
+      await onStep?.();
       break;
     }
 
@@ -170,7 +194,7 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
       results.push({ type: 'tool_result', tool_use_id: u.id, content: out, ...(isError ? { is_error: true } : {}) });
     }
     s.messages.push({ role: 'user', content: results });
-    onStep?.();
+    await onStep?.();
   }
 
   const entries = splitVoices(spoken.join('\n\n')).map((e) => ({ ...e, ts: Date.now() }));

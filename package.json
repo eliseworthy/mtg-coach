@@ -1,20 +1,31 @@
 {
   "name": "mtg-coach",
-  "version": "0.1.0",
-  "description": "Commander Commander Commander: a Magic: The Gathering Commander opponent and coach that runs on a Fly.io Sprite.",
+  "version": "0.3.0",
+  "description": "Commander Commander Commander: a Magic: The Gathering opponent and coach that plays your real Commander decks against your paper cards. A web app with Google sign-in, and an MCP server for Claude.",
   "type": "module",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "mcp": "node src/mcp.js",
     "test": "node test/smoke.js",
     "check-llm": "node scripts/check-llm.js",
-    "fetch-rules": "node scripts/fetch-rules.js",
     "check-voice": "node scripts/check-voice.js",
+    "fetch-rules": "node scripts/fetch-rules.js",
     "load-rules": "node scripts/load-rules.js",
-    "check-rules": "node scripts/load-rules.js --check"
+    "check-rules": "node scripts/load-rules.js --check",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate": "wrangler d1 migrations apply mtg-coach --remote",
+    "test:worker": "node test/worker.js"
   },
   "engines": {
     "node": ">=18"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "bin": {
+    "mtg-coach": "src/mcp.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.0"
+  }
 }

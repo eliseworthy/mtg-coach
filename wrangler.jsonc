@@ -1,0 +1,55 @@
+// Cloudflare settings for Commander Commander Commander.
+// Setup and deploy steps: README.md, "Host it on Cloudflare".
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mtg-coach",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // The page, scripts, styles and fonts in public/. The Worker answers
+  // /api and /auth.
+  "assets": {
+    "directory": "./public",
+    "run_worker_first": ["/api/*", "/auth/*"],
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+
+  // The database. `npx wrangler d1 create mtg-coach` prints the id to put here.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "mtg-coach",
+      "database_id": "PUT-YOUR-DATABASE-ID-HERE",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Files: the rules text and cached voice lines.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "mtg-coach" }],
+
+  // One per player: their game, and their opponent's turns.
+  "durable_objects": { "bindings": [{ "name": "SEAT", "class_name": "SeatDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SeatDO"] }],
+
+  // An opponent's turn can use more CPU than the default allows (Workers Paid).
+  "limits": { "cpu_ms": 60000 },
+
+  "observability": { "enabled": true },
+
+  // Settings. Everything private (API keys, Google sign-in, your admin email)
+  // is set with `npx wrangler secret put NAME`, never here:
+  //   ANTHROPIC_API_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ADMIN_EMAILS,
+  //   DEEPGRAM_API_KEY, and optionally ELEVENLABS_API_KEY, PINECONE_API_KEY,
+  //   DONATE_URL.
+  // Once your domain points here, add "PUBLIC_URL": "https://your-domain" below
+  // and a route for it (README, "Use your domain").
+  "vars": {
+    "MODEL": "claude-sonnet-5-5",
+    "DAILY_GAMES": "3",
+    "DAILY_USER_USD": "4",
+    "MONTHLY_BUDGET_USD": "50",
+    "LIMIT_TZ": "America/Los_Angeles"
+  }
+}

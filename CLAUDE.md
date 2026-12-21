@@ -1,31 +1,42 @@
-# CLAUDE.md: Commander Commander Commander (repo and Sprite: mtg-coach)
+# CLAUDE.md: Commander Commander Commander (repo: mtg-coach)
 
 ## What this is
-An entry for Fly.io Hacksgiving 2026. The deadline is **Sunday Nov 29, 2026, 11:59pm PST**. The agent plays 1v1 Commander against a human who uses paper cards, coaches them, and remembers their habits across games. It runs on a Fly.io Sprite.
+A Magic: The Gathering 1v1 Commander opponent and coach for a human who plays paper cards. The opponent ("the Opponent", no character name) plays a real decklist through the engine, coaches the player, and remembers their habits across games. Two front ends share the engine:
+- **The web app**: the table in a browser, voice, a private coach, Google sign-in, per-player profiles, and spending limits. The owner pays for Claude (Sonnet 5.5) and asks for donations. Hosted on **Cloudflare** (Worker + Durable Objects + D1 + R2); the same app also runs under Node (`server.js`) with files in `data/`.
+- **The MCP server** (`src/mcp.js`): Claude itself is the Opponent in the Claude desktop app or any MCP client. Files in `data/`.
+It started as a Fly.io Hacksgiving 2026 entry (second place).
 
-## Hard constraints (from the hackathon rules)
-- It must run on a Sprite, and it must use at least one **Sprites connector**. Today that's the Anthropic connector: `src/llm.js` calls `https://api.sprites.dev/v1/gateway/...` with **no API key**. Never add an API key to code or to the Sprite.
-- All work has to happen during Hacksgiving week (Nov 23–29).
-- Keep the app **zero-dependency** (Node built-ins + `fetch`). There's no build step, so it can't break on the Sprite.
+## Constraints
+- The app has **no runtime dependencies** (Node built-ins, web APIs, `fetch`). `wrangler` is the only package, a dev dependency for running and deploying on Cloudflare. No frameworks, no build step of our own (wrangler bundles the Worker).
+- Shared code must run in both Node and Cloudflare's runtime (`nodejs_compat`): no file access outside `src/store.js`, `src/storage/files.js` and the file defaults of `CardDB`, `Rules`, `Profile` and `makeVoice`, which Cloudflare replaces with D1/R2 sources.
+- Never put API keys in code, in `wrangler.jsonc`, or in anything sent to the browser. On Cloudflare they're secrets (`wrangler secret put`).
+- D1 limits: statements ≤ 100 KB, ≤ 100 bound parameters, rows ≤ 2 MB. Games are stored gzipped (base64) in `games.state`.
+- The Opponent has no name or persona from outside IP. Personalities are original (`friendly`, `weird_uncle`, `focused`).
+- Wizards' Fan Content Policy: the app stays free to play; donations can't unlock anything; keep the Fan Content notice on the sign-in page, privacy page and README.
+- MCP server: stdout belongs to the protocol. Write logs with `console.error`.
 
-## Architecture
-- `src/game.js` is the source of truth for the **agent's** cards. The player's side is whatever they've reported. Library index 0 is the top card. Card ids: `c…` for the agent's cards, `p…` for the player's, `t…` for tokens.
-- `src/tools.js` holds the tool schemas and dispatch. Engine methods throw `Error`s with helpful messages, and the agent loop returns those to Claude as `is_error` tool results so it can fix its own mistakes. Prefer adding checks in the engine over adding rules to the prompt.
-- `src/agent.js` runs the loop. Every player message gets a fresh `<game_state>` snapshot. Older snapshots are stripped. History is trimmed at clean boundaries. Coach text goes in `<coach>…</coach>` and is split out for the UI.
-- `src/prompts.js` holds the system prompt: core rules (cached), then per-game info (decks, personality, coaching level, memory).
-- `src/profile.js` is the long-term memory in `data/profile.json`. This is the "why Sprites" feature, so protect it.
-- Everything persistent lives in `data/` (gitignored). Games are saved after every message.
+## Web app architecture
+- `src/web/app.js` (platform-neutral, web Request → Response): Google sign-in, sessions, `/api/me`, the same-origin check on POSTs, then hands the request to the player's seat.
+- `src/web/seat.js`: one player's seat: game, busy flag, coach memory, an LLM wrapper that prices every response into the ledger, and every other `/api` route. Background work (an opponent's turn, a coach's answer) goes through an injected `schedule(task)`; the browser polls `GET /api/game`.
+- `worker/index.js` (Cloudflare): the Worker builds the app; `SeatDO` is a Durable Object per player (`idFromName(userId)`), reached only through the Worker, with the user passed in `x-mtgc-user`. `schedule` keeps the task in memory, notes it in DO storage and sets an alarm; `alarm()` runs it (up to 15 minutes). An alarm with no task in memory means a restart cut a turn off: the seat posts a note.
+- `server.js` (Node): the same app with `FileStore`, seats in a Map, background work run in-process, static files from `public/`.
+- `src/storage/d1.js` and `src/storage/files.js`: the same async interface (users, profiles, games, current game, decks, usage ledger; D1 also cards, meta, R2 blobs). Tables: `migrations/`. Pre-accounts data is filed under `legacy` (D1) or `data/` itself (files) and moves to the first admin who signs in.
+- `src/auth.js`: Google OpenID Connect (authorization code + PKCE, state and nonce in a short-lived signed cookie) and HMAC-signed session cookies (`SESSION_SECRET`, or a key kept in D1 `meta` / `data/session-secret`).
+- `src/users.js`: `Users` (sign-in, admins from `ADMIN_EMAILS`), `gameSummary`, `playerStats`. `src/usage.js`: prices (Claude per model, speech per character, listening per minute) and limits (`DAILY_GAMES`, `DAILY_USER_USD`, `MONTHLY_BUDGET_USD`, `MONTHLY_HARD_CAP_USD`); admins are unlimited; over a limit → 429 with `limit` and `donateUrl`.
+- `src/agent.js`: the opponent's loop. Each player message is two blocks: their words, then a `<game_state>` snapshot. Older snapshots are dropped. History is a window that moves in steps of 24 messages. Cache points: last turn's words, this turn's words, the end of the request (the system prompt has the 4th). Thinking from earlier turns is dropped; the current turn's is kept unchanged.
+- `public/`: `app.js` (the table), `account.js` (sign-in screen, profile tabs, limit notice), `api.js` (fetch helpers), `learning.js`; `_headers` sets security headers on Cloudflare.
+
+## Shared
+- `src/game.js` is the source of truth for the Opponent's cards (internally the `agent` side). The player's side (`human`) is whatever they've reported. Library index 0 is the top card. Card ids: `c…` for the Opponent's, `p…` for the player's, `t…` for tokens. In tool schemas the Opponent's side is `you`.
+- `src/tools.js` holds the game tool schemas and dispatch. Engine methods throw `Error`s with helpful messages, returned to Claude as error results so it can fix its call. Prefer adding checks in the engine over adding rules to prompts.
+- `src/profile.js` is the coach's long-term memory of a player.
+- MCP: `src/mcp.js` (stdio JSON-RPC, both protocol eras), `src/table.js` (game, decks, table tools), `src/playbook.js` (the rules of the table for Claude).
 
 ## Commands
-- `npm test` runs the offline smoke tests (mock model, no network). Run them after every change.
-- `npm run check-llm` makes a real call through the connector.
-- `MOCK_LLM=1 npm start` runs the UI without spending tokens.
-
-## Priorities right now
-1. Make real games reliable: fix the prompt and tools wherever Claude gets confused in play-testing.
-2. Make sure `end_game` → profile → the next game uses those notes. This is the demo's centerpiece.
-3. Pick one stretch goal: the Pinecone rules RAG, voice (Deepgram/ElevenLabs), or Moxfield import via Apify.
-4. Polish the README and demo.
+- `npm test`: offline tests (mock model, no network): engine, agent, voice, both stores (D1 via `test/d1-shim.js` on `node:sqlite`), the Node web server with and without sign-in, an MCP stdio session. Run after every change.
+- `npm run test:worker`: the Cloudflare version in `wrangler dev` (local D1/R2/DOs) with a mock model and a stand-in voice service. Run after changing anything the Worker uses.
+- `npm start` (Node web app), `npm run dev` (Cloudflare locally; settings in `.dev.vars`), `npm run deploy`, `npm run db:migrate`, `npm run mcp`.
+- `node scripts/export-d1.js data > import.sql` turns a `data/` folder into SQL for `wrangler d1 execute --remote --file`.
 
 ## Style
 Vanilla JS (ESM), two-space indent, single quotes. Keep messages to the model short and specific. Don't add frameworks.

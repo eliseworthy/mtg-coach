@@ -1,5 +1,5 @@
-// Put the Comprehensive Rules in Pinecone, so Riker and the coach can search
-// them by meaning.
+// Put the Comprehensive Rules in Pinecone, so lookup_rule can search them by
+// meaning. Needs PINECONE_API_KEY in .env.
 //   npm run load-rules    create the index if needed, upload every rule, test it
 //   npm run check-rules   just test: a few rules questions and what comes back
 import { loadEnv } from '../src/store.js';
@@ -12,18 +12,10 @@ const checkOnly = process.argv.includes('--check');
 const pc = makePinecone();
 const fail = async (msg) => {
   console.log(`✗ ${msg}`);
-  if (!process.env.PINECONE_API_KEY) {
-    const { gatewayList, summarize } = await import('../src/gateway.js');
-    try {
-      const items = summarize(await gatewayList());
-      console.log('\nConnectors this Sprite can see:');
-      for (const i of items) console.log(`   ${i.connected ? '✓ connected  ' : '· not set up '} ${i.name}  ${i.url}`);
-    } catch {}
-  }
   process.exit(1);
 };
 
-if (!(await pc.resolve())) await fail('Pinecone is not set up (add a Pinecone connector with Name Prefix "mtg-", or PINECONE_API_KEY in .env for local use).');
+if (!pc) await fail('Pinecone is not set up: add PINECONE_API_KEY=... to .env (free key from app.pinecone.io).');
 console.log(`✓ Pinecone found (${pc.via})`);
 
 let names;
@@ -114,4 +106,4 @@ try {
 } catch (e) {
   await fail(`Search failed: ${e.message}`);
 }
-console.log('\n✓ Done. Restart the app: sprite-env services restart mtg-coach');
+console.log('\n✓ Done. Restart Claude (or the MCP server) to pick it up.');

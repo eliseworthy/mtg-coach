@@ -1,4 +1,6 @@
 import { explain, combatTags } from './learning.js';
+import { api, checked, esc, whenSignedOut } from './api.js';
+import { me, loadMe, initAccount, showSignin, hideSignin, showLimit, gamesLeftLine } from './account.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -8,49 +10,35 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } },
 };
 
-let passcode = store.get('passcode') || '';
 let learning = store.get('learning') === '1'; // learning mode: what cards' abilities mean
 let view = null;
 let waiting = false;
 
-async function api(path, body) {
-  const res = await fetch(path, {
-    method: body ? 'POST' : 'GET',
-    headers: { 'content-type': 'application/json', 'x-passcode': passcode },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (res.status === 401) {
-    passcode = prompt('Passcode for this table:') || '';
-    store.set('passcode', passcode);
-    return api(path, body);
-  }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(data.error || res.statusText);
-    err.view = data.view;
-    throw err;
-  }
-  return data;
+// A limit (daily games, today's play, the month's budget) gets its own notice.
+function showError(e, where) {
+  if (e.limit) return showLimit(e);
+  if (where) where(e);
 }
 
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const fmt = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
 
 // What to call your opponent, from the personality you picked.
-const OPPONENT_NAMES = { riker: 'Commander Riker', riker_imzadi: 'Commander Riker', weird_uncle: 'Your uncle' };
-const opponentName = (v = view) => OPPONENT_NAMES[v?.persona] || 'Your opponent';
+const OPPONENT_NAMES = { weird_uncle: 'Your uncle' };
+const opponentName = (v = view) => OPPONENT_NAMES[v?.persona] || 'The Opponent';
 
 // ---------- setup ----------
 async function showSetup() {
   $('#table').classList.add('hidden');
   $('#setup').classList.remove('hidden');
   $('#turnInfo').textContent = '';
-  const last = store.get('playerName');
-  if (last) $('#setupForm').playerName.value = last;
+  const last = store.get('playerName') || me?.user?.name?.split(' ')[0] || '';
+  if (last && !$('#setupForm').playerName.value) $('#setupForm').playerName.value = last;
 
   try {
-    const [status, decks] = await Promise.all([api('/api/status'), api('/api/decks')]);
-    $('#statusLine').innerHTML = `Model: ${esc(status.model)} via ${esc(status.llm)} · ${status.cardsCached} cards cached · rules ${status.rulesLoaded ? 'loaded' : '<span class="bad">not loaded</span>'}`;
+    const [status, decks] = await Promise.all([api('/api/status'), api('/api/decks'), loadMe()]);
+    const tech = `Model: ${esc(status.model)} via ${esc(status.llm)} · ${status.cardsCached} cards cached · rules ${status.rulesLoaded ? 'loaded' : '<span class="bad">not loaded</span>'}`;
+    const left = gamesLeftLine();
+    $('#statusLine').innerHTML = [left && `<span class="${me?.standing?.gamesLeft === 0 ? 'bad' : ''}">${esc(left)}</span>`, me?.user?.admin ? tech : ''].filter(Boolean).join('<br>');
     for (const sel of $$('select.saved')) {
       sel.innerHTML = '<option value="">Saved decks…</option>' + decks.map((d) => `<option value="${esc(d.id)}">${esc(d.id.replace(/-/g, ' '))}</option>`).join('');
       sel.onchange = () => {
@@ -82,16 +70,6 @@ async function checkDeck(ta) {
 
 for (const name of ['agentDeck', 'humanDeck']) $(`#setupForm [name=${name}]`).addEventListener('blur', (e) => checkDeck(e.target));
 
-// Playing as Deanna Troi: put her name at your seat (you can still change it).
-$('#setupForm [name=persona]').addEventListener('change', (e) => {
-  const nameField = $('#setupForm [name=playerName]');
-  if (e.target.value === 'riker_imzadi') {
-    nameField.dataset.before = nameField.value;
-    nameField.value = 'Deanna';
-  } else if (nameField.value === 'Deanna' && nameField.dataset.before !== undefined) {
-    nameField.value = nameField.dataset.before;
-  }
-});
 for (const name of ['agentCommander', 'humanCommander']) {
   $(`#setupForm [name=${name}]`).addEventListener('blur', () => checkDeck($(`#setupForm [name=${name.replace('Commander', 'Deck')}]`)));
 }
@@ -115,10 +93,11 @@ $('#setupForm').addEventListener('submit', async (e) => {
     localNotes.length = 0; // a fresh chat for a fresh game
     stopSpeaking();
     const data = await api('/api/game', body);
+    if (data.standing && me) me.standing = data.standing;
     render(data.view);
     poll();
   } catch (err) {
-    $('#statusLine').innerHTML = `<span class="bad">${esc(err.message)}</span>`;
+    showError(err, () => ($('#statusLine').innerHTML = `<span class="bad">${esc(err.message)}</span>`));
     if (err.view) render(err.view);
   } finally {
     $('#startBtn').disabled = false;
@@ -366,9 +345,7 @@ async function askTheCoach(question) {
   } catch (e) {
     waiting = false;
     if (e.view) render(e.view);
-    else {
-      note(`Error: ${e.message}`);
-    }
+    else showError(e, () => note(`Error: ${e.message}`));
   }
   poll();
 }
@@ -626,9 +603,7 @@ async function say(text) {
   } catch (e) {
     waiting = false;
     if (e.view) render(e.view);
-    else {
-      note(`Error: ${e.message}`);
-    }
+    else showError(e, () => note(`Error: ${e.message}`));
   }
   poll();
 }
@@ -665,18 +640,6 @@ $('#peek').addEventListener('change', refresh);
 $('#newGameBtn').addEventListener('click', () => {
   if (view && !view.over && !confirm('Leave this game and start a new one?')) return;
   showSetup();
-});
-
-// ---------- memory ----------
-$('#memoryBtn').addEventListener('click', async () => {
-  const p = await api('/api/profile');
-  const games = p.games.slice(-8).reverse().map((g) => `<li>${esc(g.date)} — ${esc(g.agentDeck)} vs ${esc(g.playerDeck || '?')}: <strong>${esc(g.winner)}</strong>. ${esc(g.summary || '')}</li>`).join('');
-  const lessons = p.lessons.slice().reverse().map((l) => `<li><span class="cat">${esc(l.category)}</span>${esc(l.text)} <small>(${esc(l.date)})</small></li>`).join('');
-  $('#memoryBody').innerHTML = `
-    <p>You've won ${p.record.player || 0}, your opponent has won ${p.record.agent || 0}${p.record.draw ? `, and ${p.record.draw} ended in a draw` : ''}.</p>
-    <h3>Notes on your play</h3>${lessons ? `<ul>${lessons}</ul>` : '<p class="empty">Nothing yet. Play a game!</p>'}
-    <h3>Recent games</h3>${games ? `<ul>${games}</ul>` : '<p class="empty">No finished games yet.</p>'}`;
-  $('#memory').showModal();
 });
 
 // ---------- voice ----------
@@ -759,12 +722,11 @@ function browserSay(text, role) {
 
 // The server casts the voices: one for your opponent, one for the coach.
 async function fetchAudio(text, role) {
-  const res = await fetch('/api/speak', {
+  const res = await checked(await fetch('/api/speak', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-passcode': passcode },
+    headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ text, role }),
-  });
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+  }));
   return URL.createObjectURL(await res.blob());
 }
 
@@ -801,7 +763,7 @@ async function playNext() {
     } else {
       if (url?.error) {
         console.warn('Voice service failed, using the browser voice:', url.error.message);
-        voiceNotice(`Couldn't reach the voice service (${url.error.message}), so this is your browser's built-in voice for now.`);
+        voiceNotice(url.error.limit ? `${url.error.message} Until then, this is your browser's built-in voice.` : `Couldn't reach the voice service (${url.error.message}), so this is your browser's built-in voice for now.`);
       } else if (!voiceInfo?.speak) {
         voiceNotice("No voice service is connected (ElevenLabs or Deepgram), so this is your browser's built-in voice. Run npm run check-voice to see why.");
       }
@@ -895,7 +857,7 @@ function maybeListen() {
 //    after a normal pause.
 // Anywhere, a sentence that trails off ("I play Forest and…") waits for the rest.
 const TRAILING = /(?:[,;:\u2014-]|\b(?:and|then|or|but|with|plus|also|so|um|uh|er|into|onto|at|to|the|a|an|my|your|target))$/i;
-const HAND_OFF = /\b(?:go|your (?:turn|go|move|play)|pass(?:ing)?(?: (?:it|the turn))?(?: (?:to|over to|back to) you)?|(?:i'?m |i am )?done|over to you|back to you|that'?s (?:it|all)|end (?:of )?(?:my )?turn|you'?re up)(?:,? (?:riker|commander|number one|will|imzadi|sir))?$/i;
+const HAND_OFF = /\b(?:go|your (?:turn|go|move|play)|pass(?:ing)?(?: (?:it|the turn))?(?: (?:to|over to|back to) you)?|(?:i'?m |i am )?done|over to you|back to you|that'?s (?:it|all)|end (?:of )?(?:my )?turn|you'?re up)(?:,? (?:opponent|commander|friend|sir))?$/i;
 const ATTACKS = /\b(?:attack|attacking|swing|swinging)\b/i;
 const GATHER_LIMIT_MS = 60_000; // a minute of quiet sends what you've said
 const IDLE_LIMIT_MS = 180_000; // three minutes of nothing: stop listening until your opponent speaks
@@ -1119,14 +1081,13 @@ function setupListening() {
           }
           setStatus('transcribing');
           try {
-            const res = await fetch('/api/listen', { method: 'POST', headers: { 'content-type': blob.type, 'x-passcode': passcode }, body: blob });
+            const res = await checked(await fetch('/api/listen', { method: 'POST', headers: { 'content-type': blob.type }, body: blob }));
             const data = await res.json();
-            if (!res.ok) throw new Error(data.error || res.statusText);
             setStatus('');
             heard(data.text, mode);
           } catch (e) {
             setStatus('');
-            note(`Voice input failed: ${e.message}`);
+            showError(e, () => note(`Voice input failed: ${e.message}`));
           }
         };
         recorder.start();
@@ -1298,10 +1259,38 @@ $('#handsFreeToggle').addEventListener('click', () => {
 renderVoiceControls();
 
 // ---------- boot ----------
-loadVoice();
-api('/api/game')
-  .then((v) => {
+// Signed in (or playing locally): back to your game, or set one up.
+// Otherwise: the sign-in screen.
+initAccount({
+  onResume: (v) => {
+    localNotes.length = 0;
+    stopSpeaking();
     render(v);
     poll();
-  })
-  .catch(() => showSetup());
+  },
+});
+whenSignedOut(() => {
+  if (me?.authEnabled) showSignin({ error: 'Your session ended. Sign in again to keep playing.' });
+});
+
+async function boot() {
+  const params = new URLSearchParams(location.search);
+  const error = params.get('signin_error');
+  if (error) history.replaceState(null, '', location.pathname);
+  try {
+    await loadMe();
+  } catch (e) {
+    return showSignin({ error: `Couldn't reach the server: ${e.message}` });
+  }
+  if (!me.signedIn) return showSignin({ error: error ? `Sign-in didn't work: ${error}` : '', blocked: me.localBlocked });
+  hideSignin();
+  loadVoice();
+  try {
+    const v = await api('/api/game');
+    render(v);
+    poll();
+  } catch {
+    showSetup();
+  }
+}
+boot();

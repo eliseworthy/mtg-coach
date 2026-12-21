@@ -1,14 +1,24 @@
-// Tiny JSON-on-disk store. On a Sprite the filesystem persists across sleep,
-// so plain files are all the database this app needs.
+// Tiny JSON-on-disk store: plain files in data/ are all the database this
+// app needs.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
+// On Cloudflare there's no project folder (and no data/): everything is in D1
+// and R2 there, so ROOT is only meaningful under Node.
+export const ROOT = (() => {
+  try {
+    return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  } catch {
+    return '/';
+  }
+})();
+// data/ next to the code, or DATA_DIR if set (read on every call, so tests
+// and the MCP server can point it elsewhere).
+export const dataDir = () => (process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data'));
 
 export function dataPath(...parts) {
-  return path.join(DATA_DIR, ...parts);
+  return path.join(dataDir(), ...parts);
 }
 
 export function readJSON(file, fallback) {

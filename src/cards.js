@@ -1,6 +1,8 @@
-// Card data from Scryfall (https://scryfall.com/docs/api), cached on disk so
-// each card is fetched once, ever. Scryfall asks for a User-Agent + Accept
-// header and <10 requests/second.
+// Card data from Scryfall (https://scryfall.com/docs/api), cached so each card
+// is fetched once, ever: in data/cards.json under Node, or in the database on
+// Cloudflare (pass a backing store: { load(keys) → {key: card}, save(cards) }).
+// Lookups are synchronous from memory; ensure()/lookup() fill memory first.
+// Scryfall asks for a User-Agent + Accept header and <10 requests/second.
 import { dataPath, readJSON, writeJSON } from './store.js';
 
 const API = 'https://api.scryfall.com';
@@ -46,10 +48,27 @@ function faceText(f) {
 }
 
 export class CardDB {
-  constructor(file = dataPath('cards.json')) {
-    this.file = file;
-    this.cards = readJSON(file, {});
+  constructor(source = dataPath('cards.json')) {
+    if (typeof source === 'string') {
+      this.file = source;
+      this.cards = readJSON(source, {});
+    } else {
+      this.backing = source;
+      this.cards = {};
+      this.dirty = new Set();
+      this.checked = new Set(); // keys already looked for in the backing store
+    }
     this.offline = !!process.env.CARDS_OFFLINE;
+  }
+
+  // Bring cards the backing store has into memory (no-op for the file cache).
+  async preload(names) {
+    if (!this.backing) return;
+    const keys = [...new Set(names.filter(Boolean).flatMap((n) => [this.key(n), this.key(String(n).split(' // ')[0])]))].filter((k) => !this.cards[k] && !this.checked.has(k));
+    if (!keys.length) return;
+    for (const k of keys) this.checked.add(k);
+    const found = await this.backing.load(keys);
+    for (const [k, c] of Object.entries(found || {})) this.cards[k] ??= c;
   }
 
   key(name) {
@@ -64,17 +83,28 @@ export class CardDB {
   put(card) {
     const s = summarize(card);
     this.cards[this.key(s.name)] = s;
-    for (const f of s.faces || []) this.cards[this.key(f.name)] ??= s;
+    this.dirty?.add(this.key(s.name));
+    for (const f of s.faces || []) {
+      if (this.cards[this.key(f.name)]) continue;
+      this.cards[this.key(f.name)] = s;
+      this.dirty?.add(this.key(f.name));
+    }
     return s;
   }
 
-  save() {
-    writeJSON(this.file, this.cards);
+  async save() {
+    if (!this.backing) return writeJSON(this.file, this.cards);
+    if (!this.dirty.size) return;
+    const batch = {};
+    for (const k of this.dirty) batch[k] = this.cards[k];
+    this.dirty.clear();
+    await this.backing.save(batch);
   }
 
   // Fetch every card we don't have yet, 75 per request (Scryfall's limit).
   async ensure(names) {
     const unique = [...new Set(names.filter(Boolean))];
+    await this.preload(unique);
     const missing = unique.filter((n) => !this.get(n));
     // Entries cached before images were added get quietly refreshed.
     const stale = unique.filter((n) => this.get(n) && this.get(n).image === undefined);
@@ -100,12 +130,13 @@ export class CardDB {
       }
       await sleep(120);
     }
-    this.save();
+    await this.save();
     return { notFound };
   }
 
   // Single lookup with fuzzy matching, for cards the player mentions mid-game.
   async lookup(name) {
+    await this.preload([name]);
     const hit = this.get(name);
     if ((hit && hit.image !== undefined) || this.offline) return hit;
     if (hit) {
@@ -116,7 +147,7 @@ export class CardDB {
       const res = await fetch(`${API}/cards/named?fuzzy=${encodeURIComponent(name)}`, { headers: HEADERS });
       if (!res.ok) return null;
       const s = this.put(await res.json());
-      this.save();
+      await this.save();
       return s;
     } catch {
       return null;

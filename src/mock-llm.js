@@ -16,10 +16,16 @@ function lastUserText(messages) {
   return { text: '', index: -1 };
 }
 
+// Pretend token counts, so spending and limits can be tested offline.
+export const MOCK_USAGE = { input_tokens: 1500, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 60 };
+
 export function createMockLLM(getGame) {
-  return {
+  const llm = {
     mode: 'mock',
-    async create({ messages, system }) {
+    async create(body) {
+      return { usage: { ...MOCK_USAGE }, ...(await llm.reply(body)) };
+    },
+    async reply({ messages, system }) {
       const { text, index } = lastUserText(messages);
       if (JSON.stringify(system || '').includes('coach standing behind')) {
         const hand = text.match(/Hand \(private, shown only to you\):\n([\s\S]*?)\n  [A-Z]/)?.[1] || '';
@@ -59,4 +65,5 @@ export function createMockLLM(getGame) {
       return textReply('Got it.');
     },
   };
+  return llm;
 }
