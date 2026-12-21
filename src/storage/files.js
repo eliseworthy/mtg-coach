@@ -155,6 +155,41 @@ export class FileStore {
     return true;
   }
 
+  // ---------- the admin dashboard ----------
+  async playerIds() {
+    return [LOCAL_ID, ...(await this.listUsers()).map((u) => u.id)].filter((id) => fs.existsSync(this.path(id)));
+  }
+
+  async listAllGames() {
+    const all = [];
+    for (const id of await this.playerIds()) {
+      if (!fs.existsSync(this.path(id, 'games'))) continue;
+      for (const g of await this.listGames(id)) all.push({ userId: id, ...g });
+    }
+    return all.sort((a, b) => String(b.createdAt || b.updatedAt).localeCompare(String(a.createdAt || a.updatedAt)));
+  }
+
+  async countsByPlayer() {
+    const decks = {};
+    for (const id of await this.playerIds()) {
+      const n = (await this.listDecks(id)).length;
+      if (n) decks[id] = n;
+    }
+    const bugs = {};
+    for (const b of this.readBugs()) bugs[b.userId] = (bugs[b.userId] || 0) + 1;
+    return { decks, bugs };
+  }
+
+  async usageDays(from) {
+    const out = {};
+    for (const [day, players] of Object.entries(this.usage.days)) {
+      if (day < from) continue;
+      const rows = Object.values(players);
+      out[day] = { games: rows.reduce((n, r) => n + (r.games || 0), 0), cost: round(rows.reduce((n, r) => n + (r.cost || 0), 0)), players: rows.length };
+    }
+    return out;
+  }
+
   // ---------- bug reports ----------
   readBugs() {
     return readJSON(dataPath('bug-reports.json'), null) || [];

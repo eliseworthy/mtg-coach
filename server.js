@@ -116,7 +116,7 @@ async function sendResponse(res, response) {
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 
 function serveStatic(res, pathname) {
-  const name = pathname === '/' ? 'index.html' : pathname === '/privacy' ? 'privacy.html' : pathname;
+  const name = pathname === '/' ? 'index.html' : pathname === '/privacy' || pathname === '/admin' ? `${pathname}.html` : pathname;
   const file = path.normalize(path.join(PUBLIC, name));
   const notFound = () => {
     res.writeHead(404, { 'content-type': 'text/plain', ...SECURITY });

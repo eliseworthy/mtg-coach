@@ -212,6 +212,15 @@ try {
     assert.equal((await get('/api/admin/bug-reports', owner)).data.newCount, 0);
   });
 
+  await test('the admin dashboard reads every player from D1', async () => {
+    assert.equal((await get('/api/admin/dashboard', pat)).status, 403);
+    const d = (await get('/api/admin/dashboard', owner)).data;
+    assert.deepEqual([d.totals.players, d.totals.gamesThisMonth, d.days.length], [2, 3, 30]);
+    const row = d.players.find((p) => p.email === 'pat@example.com');
+    assert.deepEqual([row.games, row.decks, row.bugReports], [1, 1, 1]);
+    assert.equal((await fetch(`${base}/admin`)).status, 200, 'the page itself is a static file');
+  });
+
   await test('cross-site posts are refused; deleting the account erases it', async () => {
     const csrf = await fetch(`${base}/api/message`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example', ...as(pat) }, body: '{"text":"concede"}' });
     assert.equal(csrf.status, 403);

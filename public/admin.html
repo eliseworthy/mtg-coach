@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard · Betta</title>
+  <meta name="robots" content="noindex">
+  <link rel="preload" href="/fonts/oxanium-600.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/exo2-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/betta.svg" type="image/svg+xml">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><img class="logo" src="/betta.svg" alt="" width="36" height="36"><span class="wordmark">Betta</span></a>
+    <div class="turn-info"><span class="dash-crumb">Dashboard</span></div>
+    <div class="top-actions"><a class="button-link" href="/">Back to the table</a></div>
+  </header>
+
+  <main id="dash" class="dash">
+    <p id="dashStatus" class="empty">Loading…</p>
+  </main>
+
+  <div id="dashTip" class="dash-tip hidden" role="tooltip"></div>
+  <script type="module" src="/admin.js"></script>
+</body>
+</html>

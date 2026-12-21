@@ -173,6 +173,15 @@ export class Usage {
     if (today.cost >= l.dailyUserUsd) throw new LimitError("You've hit today's play limit. This game is saved, so you can pick it up tomorrow.", 'daily-spend');
   }
 
+  // The last n days (today last), with days nobody played as zeros.
+  async recentDays(n = 30) {
+    const { day } = this.keys();
+    const t = Date.parse(`${day}T12:00:00Z`);
+    const keys = Array.from({ length: n }, (_, i) => new Date(t - (n - 1 - i) * 86400_000).toISOString().slice(0, 10));
+    const got = await this.store.usageDays(keys[0]);
+    return keys.map((d) => ({ day: d, games: got[d]?.games || 0, cost: got[d]?.cost || 0, players: got[d]?.players || 0 }));
+  }
+
   // For the admin view.
   async summary() {
     const l = limits();

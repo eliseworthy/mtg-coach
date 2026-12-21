@@ -131,6 +131,7 @@ export async function openProfile(which = tab) {
   $('#signOutBtn').classList.toggle('hidden', !!u.local);
   $('#deleteAccountBtn').classList.toggle('hidden', !!u.local);
   $('#adminTab').classList.toggle('hidden', !data.admin);
+  $('#dashboardLink').classList.toggle('hidden', !u.admin);
   $('#bugsTab').classList.toggle('hidden', !data.bugs);
   showTab((which === 'admin' && !data.admin) || (which === 'bugs' && !data.bugs) ? 'overview' : which);
 }

@@ -275,6 +275,34 @@ export class D1Store {
     };
   }
 
+  // ---------- the admin dashboard ----------
+  // Every player's game summaries, newest first, tagged with whose they are.
+  async listAllGames() {
+    const { results } = await this.q(
+      `SELECT user_id, id, created_at, updated_at, over, winner, turn, minutes, player_deck, opponent_deck, player_name, persona, summary, messages, cost
+       FROM games WHERE user_id != ? ORDER BY COALESCE(created_at, updated_at) DESC`,
+      LEGACY_ID,
+    ).all();
+    return results.map((r) => ({ userId: r.user_id, ...rowToGame(r) }));
+  }
+
+  // Saved decks and bug reports, counted per player.
+  async countsByPlayer() {
+    const count = async (table) => {
+      const { results } = await this.q(`SELECT user_id, COUNT(*) AS n FROM ${table} GROUP BY user_id`).all();
+      return Object.fromEntries(results.map((r) => [r.user_id, r.n]));
+    };
+    const [decks, bugs] = await Promise.all([count('decks'), count('bug_reports')]);
+    return { decks, bugs };
+  }
+
+  // Each day since `from` (a day key): games started, spend, and how many
+  // players had any play that day.
+  async usageDays(from) {
+    const { results } = await this.q('SELECT day, SUM(games) AS games, SUM(cost) AS cost, COUNT(*) AS players FROM usage_days WHERE day >= ? GROUP BY day', from).all();
+    return Object.fromEntries(results.map((r) => [r.day, { games: r.games || 0, cost: round(r.cost || 0), players: r.players }]));
+  }
+
   // ---------- bug reports ----------
   async addBugReport(r) {
     await this.q(

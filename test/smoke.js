@@ -25,6 +25,7 @@ const { Game, roundOf } = await import('../src/game.js');
 const { Rules } = await import('../src/rules.js');
 const { Profile } = await import('../src/profile.js');
 const { buildBugReport } = await import('../src/bugs.js');
+const { buildDashboard } = await import('../src/dashboard.js');
 
 let passed = 0;
 const test = async (name, fn) => {
@@ -1386,6 +1387,25 @@ await test('prices: Claude tokens by model, speech by character, listening by mi
   assert.equal(voiceCost({ kind: 'listen', seconds: 60 }).toFixed(4), '0.0077');
 });
 
+await test('the admin dashboard: totals, days and one row per player', () => {
+  const now = Date.parse('2026-12-20T20:00:00Z');
+  const users = [
+    { id: 'g1', name: 'Pat', email: 'pat@example.com', createdAt: '2026-12-18T10:00:00Z', lastSeenAt: '2026-12-20T09:00:00Z' },
+    { id: 'g2', name: 'Sam', email: 'sam@example.com', createdAt: '2026-11-01T10:00:00Z', lastSeenAt: '2026-12-01T09:00:00Z', admin: true },
+  ];
+  const g = (over, winner, deck, minutes, turn = 8) => ({ userId: 'g1', id: `x${Math.random()}`, createdAt: '2026-12-19T10:00:00Z', updatedAt: '2026-12-19T11:00:00Z', over, winner, playerDeck: deck, minutes, turn });
+  const games = [g(true, 'player', 'Talrand', 30), g(true, 'agent', 'Talrand', 25, 12), g(true, 'player', 'Omnath', 40), g(false, null, 'Talrand', 5)];
+  const usage = { month: '2026-12', games: 5, spent: 2.456, budget: 50, today: { games: 2 }, players: { g1: { cost: 2.1, games: 4 } }, todayByPlayer: { g1: { cost: 0.9, games: 2 } } };
+  const d = buildDashboard({ users, games, counts: { decks: { g1: 2 }, bugs: { g1: 1 } }, usage, days: [{ day: '2026-12-20', games: 2, cost: 0.904, players: 1 }], newBugReports: 1, now });
+  assert.deepEqual(d.totals, { players: 2, newThisWeek: 1, activeThisWeek: 1, gamesThisMonth: 5, gamesToday: 2, spentThisMonth: 2.46, budget: 50, newBugReports: 1 });
+  assert.deepEqual(d.days, [{ day: '2026-12-20', games: 2, cost: 0.9, players: 1 }]);
+  const [pat, sam] = d.players;
+  assert.deepEqual([pat.name, sam.name], ['Pat', 'Sam'], 'most recently seen first');
+  assert.deepEqual([pat.games, pat.finished, pat.inProgress, pat.wins, pat.losses, pat.winRate], [4, 3, 1, 2, 1, 67]);
+  assert.deepEqual([pat.minutes, pat.topDeck, pat.decks, pat.bugReports, pat.spent, pat.today], [100, 'Talrand', 2, 1, 2.1, { games: 2, spent: 0.9 }]);
+  assert.deepEqual([sam.games, sam.winRate, sam.spent, sam.admin, sam.today], [0, null, 0, true, { games: 0, spent: 0 }]);
+});
+
 // The same behavior from both stores: files under Node, D1 on Cloudflare.
 const { FileStore } = await import('../src/storage/files.js');
 const { D1Store, LEGACY_ID, pack, unpack } = await import('../src/storage/d1.js');
@@ -1491,6 +1511,19 @@ for (const [kind, make] of Object.entries(STORES)) {
     assert.equal(await store.setBugReportStatus('nope', 'done'), false);
     assert.equal(await store.countBugReports({ status: 'new' }), 1);
     assert.equal((await store.getBugReport(first.id)).status, 'done');
+
+    // The dashboard's queries across players.
+    await store.putGame(pat.id, g.s);
+    await store.putDeck(pat.id, 'talrand', '1 Talrand');
+    await store.putDeck(sam.id, 'omnath', '1 Omnath');
+    await store.putDeck(sam.id, 'atraxa', '1 Atraxa');
+    assert.deepEqual((await store.listAllGames()).map((x) => [x.userId, x.id]), [[pat.id, g.s.id]]);
+    assert.deepEqual(await store.countsByPlayer(), { decks: { [pat.id]: 1, [sam.id]: 2 }, bugs: { [pat.id]: 1, [sam.id]: 1 } });
+    await store.usageGameStarted({ userId: pat.id, day: '2026-12-19', month: '2026-12' });
+    await store.usageGameStarted({ userId: sam.id, day: '2026-12-19', month: '2026-12' });
+    await store.usageAdd({ userId: pat.id, day: '2026-12-20', month: '2026-12', kind: 'claude', usd: 0.25 });
+    await store.usageAdd({ userId: sam.id, day: '2026-11-30', month: '2026-11', kind: 'claude', usd: 1 });
+    assert.deepEqual(await store.usageDays('2026-12-01'), { '2026-12-19': { games: 2, cost: 0, players: 2 }, '2026-12-20': { games: 0, cost: 0.25, players: 1 } });
 
     await store.deleteUser(pat.id);
     assert.deepEqual((await store.listBugReports()).map((r) => r.name), ['Sam'], "a deleted player's reports go too");
@@ -1628,6 +1661,7 @@ await test('local play: no sign-in, from this computer only, and it plays throug
     assert.match(html, /Wizards of the Coast/, 'the Fan Content notice is on the page');
     assert.equal((await fetch(`${base}/app.js`)).headers.get('content-type'), 'text/javascript; charset=utf-8');
     assert.equal((await fetch(`${base}/privacy`)).status, 200);
+    assert.match(await (await fetch(`${base}/admin`)).text(), /<title>Dashboard · Betta<\/title>/);
     assert.equal((await fetch(`${base}/../server.js`)).status, 404);
     const me = await (await fetch(`${base}/api/me`)).json();
     assert.deepEqual([me.authEnabled, me.signedIn, me.user.id, me.user.admin], [false, true, 'local', true]);
@@ -1812,6 +1846,14 @@ await test('Google sign-in: players are separate, limits apply, admins see spend
     assert.equal(prof.games.length, 1);
     assert.deepEqual(prof.decks.map((d) => d.id), ['talrand']);
     assert.equal('donateUrl' in prof, false);
+
+    // The dashboard: admins only, one row per player.
+    assert.equal((await get('/api/admin/dashboard', pat)).status, 403);
+    const dash = (await get('/api/admin/dashboard', owner)).data;
+    assert.deepEqual([dash.totals.players, dash.totals.gamesThisMonth, dash.days.length, dash.days.at(-1).games], [2, 3, 30, 3]);
+    const patDash = dash.players.find((p) => p.email === 'pat@example.com');
+    assert.deepEqual([patDash.games, patDash.decks, patDash.bugReports, patDash.today.games], [1, 1, 1, 1]);
+    assert.equal(patDash.spent > 0, true);
 
     // Signing out everywhere ends old sessions; deleting the account erases it.
     const everywhere = await fetch(`${base}/auth/logout-everywhere`, { method: 'POST', headers: as(pat) });

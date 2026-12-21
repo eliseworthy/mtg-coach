@@ -15,6 +15,7 @@ import { keytermsFor } from '../voice.js';
 import { playerStats, deckSlug, gameSummary } from '../users.js';
 import { LimitError } from '../usage.js';
 import { buildBugReport, BUG_STATUSES, DAILY_BUG_REPORTS } from '../bugs.js';
+import { buildDashboard } from '../dashboard.js';
 
 export const SECURITY = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'x-frame-options': 'DENY' };
 
@@ -288,6 +289,20 @@ export class Seat {
         if (!BUG_STATUSES.includes(body.status)) throw fail(400, `status is one of: ${BUG_STATUSES.join(', ')}`);
         if (!(await store.setBugReportStatus(String(body.id || ''), body.status))) throw fail(404, "Couldn't find that report.");
         return json({ id: body.id, status: body.status });
+      }
+
+      // Everything for the admin dashboard (/admin).
+      case 'GET /api/admin/dashboard': {
+        if (!user.admin) throw fail(403, 'Admins only.');
+        const [usage, users, games, counts, days, newBugReports] = await Promise.all([
+          this.usage.summary(),
+          user.local ? [user] : this.users.list(),
+          store.listAllGames(),
+          store.countsByPlayer(),
+          this.usage.recentDays(30),
+          store.countBugReports({ status: 'new' }),
+        ]);
+        return json(buildDashboard({ users, games, counts, usage, days, newBugReports }));
       }
 
       case 'GET /api/admin': {

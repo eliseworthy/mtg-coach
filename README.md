@@ -110,7 +110,7 @@ npx wrangler secret put ADMIN_EMAILS
 npx wrangler secret put DEEPGRAM_API_KEY
 ```
 
-- **`ADMIN_EMAILS`**: your Google email (comma-separated for more people). Admins have no limits and see the **Bug reports** and **Spending** tabs in their profile. A badge on the profile button counts new bug reports.
+- **`ADMIN_EMAILS`**: your Google email (comma-separated for more people). Admins have no limits and see the **Bug reports** and **Spending** tabs in their profile. A badge on the profile button counts new bug reports. Admins also get a dashboard at `/admin` (linked from the profile): this month's totals, games per day, and a sortable table of every player with when they joined and last played, their games, record, win rate, time played, most-played deck, saved decks, bug reports and AI spend.
 - **Optional:** `ELEVENLABS_API_KEY` for better voices and `PINECONE_API_KEY` for rules search by meaning.
 
 ### 4. Finish Google sign-in
@@ -223,6 +223,7 @@ src/storage/files.js the same, as plain files in data/ under Node
 src/auth.js          Google sign-in (OpenID Connect + PKCE) and signed session cookies
 src/users.js         players, game summaries, stats
 src/bugs.js          what a bug report carries
+src/dashboard.js     the numbers on the admin dashboard
 src/usage.js         what each call costs, and the daily and monthly limits
 src/agent.js         the opponent: Claude + the game tools, with cached history
 src/coach.js         the private coach
@@ -238,7 +239,7 @@ src/deck.js          decklist parser
 src/cards.js         Scryfall lookup + cache
 src/rules.js         Comprehensive Rules search
 src/profile.js       the coach's long-term memory of a player
-public/              the table, sign-in screen, profile and bug reports (no build step)
+public/              the table, sign-in screen, profile, bug reports and the admin dashboard (no build step)
 scripts/             export-d1 (data/ → D1), rules download and Pinecone loading, checks
 ```
 

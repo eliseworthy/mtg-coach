@@ -1,6 +1,6 @@
 import { explain, combatTags } from './learning.js';
 import { api, checked, esc, whenSignedOut } from './api.js';
-import { me, loadMe, initAccount, showSignin, hideSignin, showLimit, gamesLeftLine } from './account.js';
+import { me, loadMe, initAccount, showSignin, hideSignin, showLimit, gamesLeftLine, openProfile } from './account.js';
 import { initBugReports, openBugReport } from './bugs.js';
 
 const $ = (s) => document.querySelector(s);
@@ -1298,6 +1298,11 @@ async function boot() {
   if (!me.signedIn) return showSignin({ error: error ? `Sign-in didn't work: ${error}` : '', blocked: me.localBlocked });
   hideSignin();
   loadVoice();
+  // The dashboard's "Read them" link opens the bug reports.
+  if (location.hash === '#bug-reports' && me.user?.admin) {
+    history.replaceState(null, '', location.pathname);
+    openProfile('bugs');
+  }
   try {
     const v = await api('/api/game');
     render(v);
