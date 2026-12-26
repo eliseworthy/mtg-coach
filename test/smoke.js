@@ -239,7 +239,7 @@ await test('snapshot hides nothing from the Opponent, public view hides its hand
 await test('private hand: the coach sees it, the opponent never does', () => {
   const g = Game.create({ agentDeck, humanDeck, playerName: 'Elise', firstPlayer: 'human' }, cards);
   g.setPrivateHand(['Counterspell', 'Island']);
-  assert.equal(g.s.human.handCount, 2);
+  assert.equal(g.s.human.handCount, 7, 'listing a few cards for the coach leaves the count alone');
   const opp = g.agentSnapshot();
   assert.ok(!opp.includes('Counterspell'), 'opponent snapshot must not include the hand');
   const coach = g.coachSnapshot();
@@ -308,7 +308,7 @@ await test('counters: +1/+1 and -1/-1 cancel, sizes update, both sides, cleared 
   assert.throws(() => g.addCounters(['c999'], '+1/+1'), /isn't on either battlefield/);
 
   // The Opponent sees counters and the current size; the public view has them too.
-  assert.match(g.agentSnapshot(), /Llanowar Elves \([^)]*counters: \+1\/\+1, now 2\/2\)/);
+  assert.match(g.agentSnapshot(), /Llanowar Elves \([^)]*counters: \+1\/\+1; now 2\/2 \(printed 1\/1; counters \+1\/\+1\)\)/);
   const pub = g.publicView().agent.battlefield.find((c) => c.id === elf.id);
   assert.deepEqual(pub.counters, { '+1/+1': 1 });
   assert.equal(pub.pt, '2/2');
@@ -376,6 +376,340 @@ await test('picks the obvious sources: basics for colors, colorless for generic'
   assert.equal(short.ok, false);
   assert.match(short.reason, /\{B\}/);
   assert.match(planPayment(parseCost('{9}'), board).reason, /9 mana and they have 6/);
+});
+
+await test('combat damage: one call per combat, commander damage counted on its own, 21 is lethal', async () => {
+  const { runTool } = await import('../src/tools.js');
+  const run = (name, input) => runTool({ game: g, cards }, name, input);
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper' }, cards);
+  const omnath = g.s.agent.command[0];
+  g.s.agent.battlefield.push(g.s.agent.command.shift()); // Omnath is out
+  const bear = g.mk('Grizzly Bears');
+  g.s.agent.battlefield.push(bear);
+
+  // The Opponent's commander and a bear get through.
+  let out = await run('combat_damage', { to: 'player', hits: [{ source: omnath.id, amount: 5 }, { source: 'Grizzly Bears', amount: 2 }] });
+  assert.match(out, /Cooper lost 7 life \(combat damage: Omnath, Locus of Mana 5 \(commander\), Grizzly Bears 2\) → 33/);
+  assert.match(out, /Commander damage from Omnath, Locus of Mana: 5\/21\./);
+  assert.deepEqual(g.s.human.commanderDamageTaken, { 'Omnath, Locus of Mana': 5 });
+  assert.match(g.agentSnapshot(), /commander damage taken: Omnath, Locus of Mana 5\/21/);
+  await assert.rejects(run('combat_damage', { to: 'player', hits: [{ source: 'Llanowar Elves', amount: 1 }] }), /isn't on your battlefield/);
+  await assert.rejects(run('combat_damage', { to: 'player', hits: [] }), /List each attacker/);
+
+  // change_life won't take combat damage (so commanders can't slip past)...
+  await assert.rejects(run('change_life', { player: 'player', amount: -3, reason: 'Omnath attack' }), /combat_damage/);
+  assert.match(await run('change_life', { player: 'you', amount: 2, reason: 'lifelink attack' }), /gained 2 life/);
+
+  // ...and a slip can be fixed without touching life twice.
+  await run('change_life', { player: 'player', amount: -4, reason: 'Omnath hit' });
+  out = await run('commander_damage', { to: 'player', commander: 'Omnath', amount: 4, life_already_changed: true });
+  assert.match(out, /took 4 commander damage from Omnath, Locus of Mana \(life unchanged\)\. Commander damage from Omnath, Locus of Mana: 9\/21/);
+  assert.equal(g.s.human.life, 29);
+  // A correction takes damage back, and the life with it; never below 0.
+  out = await run('commander_damage', { to: 'player', commander: 'omnath locus of mana', amount: -2 });
+  assert.match(out, /Cooper gained 2 life \(correcting commander damage from Omnath, Locus of Mana\) → 31/);
+  assert.deepEqual([g.s.human.life, g.s.human.commanderDamageTaken['Omnath, Locus of Mana']], [31, 7]);
+  await assert.rejects(run('commander_damage', { to: 'player', commander: 'Atraxa', amount: 3 }), /isn't one of your commanders\. Commanders: Omnath, Locus of Mana/);
+
+  // The player's commander hits the Opponent: found on their battlefield, or
+  // by name even if it was never recorded there.
+  out = await run('combat_damage', { to: 'you', hits: [{ source: 'Talrand', amount: 3 }] });
+  assert.match(out, /Opponent lost 3 life.*Commander damage from Talrand, Sky Summoner: 3\/21/);
+  g.s.human.battlefield.push(g.s.human.command.shift());
+  out = await run('combat_damage', { to: 'you', hits: [{ source: 'Talrand, Sky Summoner', amount: 4 }] });
+  assert.match(out, /Talrand, Sky Summoner: 7\/21/);
+
+  // Old spellings from earlier games are added together under the real name.
+  g.s.human.commanderDamageTaken = { Omnath: 6, 'Omnath, Locus of Mana': 8 };
+  assert.deepEqual(g.publicView().human.commanderDamageTaken, { 'Omnath, Locus of Mana': 14 });
+  assert.deepEqual([g.publicView().human.commanders, g.publicView().agent.commanders], [['Talrand, Sky Summoner'], ['Omnath, Locus of Mana']]);
+
+  // 21 from one commander ends it.
+  out = await run('combat_damage', { to: 'player', hits: [{ source: omnath.id, amount: 7 }] });
+  assert.match(out, /Omnath, Locus of Mana has dealt Cooper 21 commander damage: that's lethal, Cooper loses\. Call end_game\./);
+  assert.deepEqual(g.s.human.commanderDamageTaken, { 'Omnath, Locus of Mana': 21 });
+});
+
+// Equipment, Auras and a plain creature to hang them on.
+const putAttachmentCards = () => {
+  for (const c of [
+    { name: 'Bonesplitter', mana_cost: '{1}', type_line: 'Artifact — Equipment', oracle_text: 'Equipped creature gets +2/+0.\nEquip {1}', cmc: 1, color_identity: [], keywords: ['Equip'] },
+    { name: 'Swiftfoot Boots', mana_cost: '{2}', type_line: 'Artifact — Equipment', oracle_text: 'Equipped creature has hexproof and haste.\nEquip {1}', cmc: 2, color_identity: [], keywords: ['Equip'] },
+    { name: 'Rancor', mana_cost: '{G}', type_line: 'Enchantment — Aura', oracle_text: "Enchant creature\nEnchanted creature gets +2/+0 and has trample.\nWhen Rancor is put into a graveyard from the battlefield, return Rancor to its owner's hand.", cmc: 1, color_identity: ['G'], keywords: ['Enchant'] },
+    { name: 'Pacifism', mana_cost: '{1}{W}', type_line: 'Enchantment — Aura', oracle_text: "Enchant creature\nEnchanted creature can't attack or block.", cmc: 2, color_identity: ['W'], keywords: ['Enchant'] },
+    { name: 'Grizzly Bears', mana_cost: '{1}{G}', type_line: 'Creature — Bear', oracle_text: '', power: '2', toughness: '2', cmc: 2, color_identity: ['G'], keywords: [] },
+  ]) cards.put(c);
+};
+
+await test('equipment: attach remembers it, pays to equip, moves it, adds bonuses and haste, and falls off', async () => {
+  const { runTool } = await import('../src/tools.js');
+  putAttachmentCards();
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper' }, cards);
+  const run = (n, i) => runTool({ game: g, cards }, n, i);
+  Object.assign(g.s, { turn: 2, active: 'agent' });
+  const put = (name, side = 'agent', fresh = false) => {
+    g.place(side, 'battlefield', g.mk(name, side === 'agent' ? 'c' : 'p'));
+    const c = g.s[side].battlefield.at(-1);
+    if (!fresh) c.enteredTurn = 1;
+    return c;
+  };
+  const bone = put('Bonesplitter');
+  const boots = put('Swiftfoot Boots');
+  const old = put('Grizzly Bears');
+  const fresh = put('Grizzly Bears', 'agent', true); // came in this turn
+  const [f1, f2, f3] = [put('Forest'), put('Forest'), put('Forest')];
+
+  // Equip costs mana, and the bonus shows in its size.
+  await assert.rejects(run('attach', { card: bone.id, to: old.id }), /Equip Bonesplitter costs \{1\}: list the sources you tap/);
+  let out = await run('attach', { card: bone.id, to: old.id, tap: [f1.id] });
+  assert.match(out, new RegExp(`attached Bonesplitter \\(${bone.id}\\) to Grizzly Bears \\(${old.id}\\) for \\{1\\}\\. Grizzly Bears is now 4/2\\.`));
+  assert.equal(f1.tapped, true);
+  assert.match(g.agentSnapshot(), new RegExp(`${old.id} Grizzly Bears \\(equipped with ${bone.id} Bonesplitter; now 4/2 \\(printed 2/2; Bonesplitter \\+2/\\+0\\)\\)`));
+  assert.match(g.agentSnapshot(), new RegExp(`${bone.id} Bonesplitter \\(attached to ${old.id} Grizzly Bears\\)`));
+
+  // Swiftfoot Boots give haste, so the new bear can attack.
+  await assert.rejects(run('attack', { attackers: [fresh.id] }), /doesn't have haste/);
+  out = await run('attach', { card: 'Swiftfoot Boots', to: fresh.id, tap: [f2.id] });
+  assert.match(out, /Grizzly Bears is now 2\/2 with hexproof, haste\./);
+  assert.match(await run('attack', { attackers: [fresh.id] }), /attacked player/);
+
+  // Moving Bonesplitter takes it off the first bear.
+  out = await run('attach', { card: bone.id, to: fresh.id, tap: [f3.id] });
+  assert.match(out, /moving it off Grizzly Bears for \{1\}\. Grizzly Bears is now 4\/2 with hexproof, haste/);
+  assert.equal(g.currentPT(old), '2/2');
+  assert.deepEqual(g.publicView().agent.battlefield.find((c) => c.id === fresh.id).attachments.map((a) => a.name).sort(), ['Bonesplitter', 'Swiftfoot Boots']);
+  assert.deepEqual(g.publicView().agent.battlefield.find((c) => c.id === bone.id).attachedTo, { id: fresh.id, name: 'Grizzly Bears' });
+
+  // Rules: own turn only (unless an effect did it), own creatures only, Equipment and Auras only.
+  g.s.active = 'human';
+  await assert.rejects(run('attach', { card: bone.id, to: old.id, tap: [f1.id] }), /Equip only as a sorcery, on your own turn/);
+  assert.match(await run('attach', { card: bone.id, to: old.id, free: true }), /moving it off Grizzly Bears\. Grizzly Bears is now 4\/2/);
+  const theirs = put('Llanowar Elves', 'human');
+  await assert.rejects(run('attach', { card: boots.id, to: theirs.id, free: true }), /can only equip a creature you control/);
+  await assert.rejects(run('attach', { card: old.id, to: fresh.id, free: true }), /isn't an Equipment or an Aura/);
+  assert.match(await run('set_card_note', { card: old.id, note: 'goaded' }), /Grizzly Bears: goaded/, 'notes still work for everything else');
+
+  // The creature dies: the Equipment stays, unattached.
+  out = await run('move_card', { card: old.id, to: 'graveyard' });
+  assert.match(out, /Bonesplitter stays on the battlefield, unattached/);
+  assert.equal(bone.attachedTo, undefined);
+  // The Equipment leaves: the creature goes back to normal.
+  await run('move_card', { card: boots.id, to: 'graveyard' });
+  assert.deepEqual(g.publicView().agent.battlefield.find((c) => c.id === fresh.id).attachments, []);
+  assert.equal(g.isSick(fresh), true, 'no boots, no haste');
+
+  // The player equips their own creature, paying from their lands.
+  g.s.active = 'human';
+  const pBone = put('Bonesplitter', 'human');
+  put('Island', 'human');
+  out = await run('attach', { card: pBone.id, to: theirs.id, side: 'player' });
+  assert.match(out, /attached Bonesplitter \(p\d+\) to Llanowar Elves \(p\d+\) for \{1\} \(tapped Island \{U\}\)\. Llanowar Elves is now 3\/1\./);
+});
+
+await test('hone counters: +1/+0 each to the equipped creature, and they stay when the Equipment moves', async () => {
+  const { runTool } = await import('../src/tools.js');
+  putAttachmentCards();
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper' }, cards);
+  const run = (n, i) => runTool({ game: g, cards }, n, i);
+  Object.assign(g.s, { turn: 2, active: 'agent' });
+  const put = (name) => {
+    g.place('agent', 'battlefield', g.mk(name));
+    const c = g.s.agent.battlefield.at(-1);
+    c.enteredTurn = 1;
+    return c;
+  };
+  const [bone, a, b] = [put('Bonesplitter'), put('Grizzly Bears'), put('Grizzly Bears')];
+  assert.match(await run('add_counters', { cards: [bone.id], kind: 'hone counters', amount: 2 }), /Bonesplitter \(c\d+\): hone ×2/);
+  assert.match(await run('attach', { card: bone.id, to: a.id, free: true }), /Grizzly Bears is now 6\/2/); // 2 + 2 (Bonesplitter) + 2 (hone)
+  await run('attach', { card: bone.id, to: b.id, free: true });
+  assert.deepEqual([g.currentPT(a), g.currentPT(b), bone.counters], ['2/2', '6/2', { hone: 2 }]);
+  assert.match(g.agentSnapshot(), new RegExp(`${bone.id} Bonesplitter \\(counters: hone ×2; attached to ${b.id} Grizzly Bears\\)`));
+  // The creature dies: the Equipment keeps its counters.
+  await run('move_card', { card: b.id, to: 'graveyard' });
+  assert.deepEqual([bone.attachedTo, bone.counters], [undefined, { hone: 2 }]);
+});
+
+await test("the player's hand count: draws, land drops, casts, bounces and discards keep it right", async () => {
+  const { runTool } = await import('../src/tools.js');
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper' }, cards);
+  const run = (n, i) => runTool({ game: g, cards }, n, i);
+  const h = g.s.human;
+  assert.equal(h.handCount, 7);
+  Object.assign(g.s, { turn: 1, active: 'agent' });
+  assert.match(await run('end_my_turn', {}), /drew for the turn \(8 cards in hand\)/);
+
+  // Listing some of their cards for the coach doesn't lower the count.
+  g.setPrivateHand(['Island', 'Island', 'Sol Ring']);
+  assert.equal(h.handCount, 8);
+  // A land drop: one fewer, and one Island off the list (not both).
+  assert.match(await run('player_permanent', { action: 'add', name: 'Island' }), /from their hand\. 7 cards left in their hand/);
+  assert.deepEqual(h.privateHand, ['Island', 'Sol Ring']);
+  // A land a ramp spell fetched doesn't touch the hand.
+  await run('player_permanent', { action: 'add', name: 'Forest', from: 'library' });
+  assert.equal(h.handCount, 7);
+  // Casting from hand: one fewer, and off the list.
+  await run('player_cast', { card: 'Sol Ring' });
+  assert.deepEqual([h.handCount, h.privateHand], [6, ['Island']]);
+  // Bounced: one more, and back on the list.
+  const ring = h.battlefield.find((c) => c.name === 'Sol Ring');
+  assert.match(await run('move_card', { card: ring.id, to: 'hand', side: 'player' }), /Sol Ring went back to Cooper's hand \(7 cards now\)/);
+  assert.deepEqual(h.privateHand, ['Island', 'Sol Ring']);
+  // Extra draws and discards.
+  assert.match(await run('player_info', { drew: 2, discarded: ['Sol Ring'] }), /drew 2; discarded Sol Ring; 8 cards in hand now/);
+  assert.deepEqual([h.privateHand, h.graveyard.at(-1).name], [['Island'], 'Sol Ring']);
+  assert.equal(g.publicView().human.handCount, 8);
+  // A correction still wins.
+  await run('player_info', { hand_count: 5 });
+  assert.equal(h.handCount, 5);
+});
+
+await test("static effects: The Borg Queen's +2/+2 counts on herself and her artifact creatures, lords and haste too", async () => {
+  putAttachmentCards();
+  for (const c of [
+    { name: 'The Borg Queen', mana_cost: '{4}{W}{U}{B}', type_line: 'Legendary Artifact Creature — Borg Noble', oracle_text: 'Artifact creatures you control get +2/+2.\nWhenever The Borg Queen enters or attacks, target opponent exiles cards from the top of their library until they exile a creature card. Assimilate that card. They put the rest on the bottom in a random order. (To assimilate a card, put it onto the battlefield under your control with a +1/+1 counter. It\'s a Borg artifact creature and loses all other creature types.)', power: '4', toughness: '4', cmc: 7, color_identity: ['W', 'U', 'B'], keywords: [] },
+    { name: 'Steel Overseer', mana_cost: '{2}', type_line: 'Artifact Creature — Construct', oracle_text: '{T}: Put a +1/+1 counter on each artifact creature you control.', power: '1', toughness: '1', cmc: 2, color_identity: [], keywords: [] },
+    { name: 'Lord of Atlantis', mana_cost: '{U}{U}', type_line: 'Creature — Merfolk', oracle_text: 'Other Merfolk get +1/+1 and have islandwalk.', power: '2', toughness: '2', cmc: 2, color_identity: ['U'], keywords: [] },
+    { name: 'Merfolk Looter', mana_cost: '{1}{U}', type_line: 'Creature — Merfolk Rogue', oracle_text: '{T}: Draw a card, then discard a card.', power: '1', toughness: '1', cmc: 2, color_identity: ['U'], keywords: [] },
+    { name: 'Fervor', mana_cost: '{2}{R}', type_line: 'Enchantment', oracle_text: 'Creatures you control have haste.', cmc: 3, color_identity: ['R'], keywords: [] },
+    { name: 'Iffy Banner', mana_cost: '{3}', type_line: 'Artifact', oracle_text: 'As long as you control a Banner, creatures you control get +1/+1.\n{T}: Creatures you control get +1/+1 until end of turn.', cmc: 3, color_identity: [], keywords: [] },
+  ]) cards.put(c);
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper' }, cards);
+  Object.assign(g.s, { turn: 3, active: 'agent' });
+  const put = (name, side = 'agent', extra = {}) => {
+    g.place(side, 'battlefield', g.mk(name, side === 'agent' ? 'c' : 'p'));
+    return Object.assign(g.s[side].battlefield.at(-1), { enteredTurn: 1 }, extra);
+  };
+  const queen = put('The Borg Queen');
+  const overseer = put('Steel Overseer');
+  const bears = put('Grizzly Bears');
+  const theirOverseer = put('Steel Overseer', 'human');
+  assert.deepEqual([g.currentPT(queen), g.currentPT(overseer), g.currentPT(bears), g.currentPT(theirOverseer)], ['6/6', '3/3', '2/2', '1/1']);
+  const pub = g.publicView().agent.battlefield.find((c) => c.id === queen.id);
+  assert.deepEqual([pub.pt, pub.size, pub.printed, pub.sizeFrom], ['6/6', '6/6', '4/4', ['The Borg Queen +2/+2']]);
+  assert.match(g.agentSnapshot(), new RegExp(`${queen.id} The Borg Queen \\(now 6/6 \\(printed 4/4; The Borg Queen \\+2/\\+2\\)\\)`));
+
+  // An assimilated card is a Borg artifact creature, so it gets the bonus too.
+  const elf = put('Llanowar Elves', 'human');
+  g.changeControl(elf.id, 'you', { note: 'Borg artifact creature' });
+  g.addCounters(elf.id, '+1/+1');
+  assert.equal(g.currentPT(g.s.agent.battlefield.find((c) => c.name === 'Llanowar Elves')), '4/4'); // 1/1 + counter + Queen
+
+  // A lord: other Merfolk on both sides, not itself.
+  const lord = put('Lord of Atlantis', 'human');
+  const looter = put('Merfolk Looter', 'human');
+  const ourLooter = put('Merfolk Looter');
+  assert.deepEqual([g.currentPT(lord), g.currentPT(looter), g.currentPT(ourLooter)], ['2/2', '2/2', '2/2']);
+  assert.ok(g.hasKeyword(looter, 'islandwalk'));
+
+  // Granted haste: a creature that just arrived can attack.
+  const fresh = put('Grizzly Bears', 'agent', { enteredTurn: 3 });
+  assert.equal(g.isSick(fresh), true);
+  put('Fervor');
+  assert.equal(g.isSick(fresh), false);
+
+  // Conditional and temporary effects aren't counted.
+  put('Iffy Banner');
+  assert.equal(g.currentPT(bears), '2/2');
+});
+
+const putRockAndPoisonCards = () => {
+  for (const c of [
+    { name: 'Mana Vault', mana_cost: '{1}', type_line: 'Artifact', oracle_text: "Mana Vault doesn't untap during your untap step.\nAt the beginning of your upkeep, you may pay {4}. If you do, untap Mana Vault.\nAt the beginning of your draw step, if Mana Vault is tapped, it deals 1 damage to you.\n{T}: Add {C}{C}{C}.", cmc: 1, color_identity: [], keywords: [] },
+    { name: 'Grim Monolith', mana_cost: '{2}', type_line: 'Artifact', oracle_text: "Grim Monolith doesn't untap during your untap step.\n{T}: Add {C}{C}{C}.\n{4}: Untap Grim Monolith.", cmc: 2, color_identity: [], keywords: [] },
+    { name: 'Claustrophobia', mana_cost: '{1}{U}{U}', type_line: 'Enchantment — Aura', oracle_text: "Enchant creature\nWhen Claustrophobia enters, tap enchanted creature.\nEnchanted creature doesn't untap during its controller's untap step.", cmc: 3, color_identity: ['U'], keywords: ['Enchant'] },
+    { name: 'Blighted Agent', mana_cost: '{1}{U}', type_line: 'Creature — Phyrexian Human Rogue', oracle_text: "Infect (This creature deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)\nBlighted Agent can't be blocked.", power: '1', toughness: '1', cmc: 2, color_identity: ['U'], keywords: ['Infect'] },
+    { name: 'Venomous Rat', mana_cost: '{1}{B}', type_line: 'Creature — Phyrexian Rat', oracle_text: 'Toxic 1 (Players dealt combat damage by this creature also get a poison counter.)', power: '2', toughness: '1', cmc: 2, color_identity: ['B'], keywords: ['Toxic'] },
+  ]) cards.put(c);
+};
+
+await test("the untap step: Mana Vault, Grim Monolith and frozen permanents stay tapped", async () => {
+  const { runTool } = await import('../src/tools.js');
+  putRockAndPoisonCards();
+  putAttachmentCards();
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper' }, cards);
+  const run = (n, i) => runTool({ game: g, cards }, n, i);
+  Object.assign(g.s, { turn: 2, active: 'agent' });
+  const put = (name, side) => {
+    g.place(side, 'battlefield', g.mk(name, side === 'agent' ? 'c' : 'p'), { tapped: true });
+    return Object.assign(g.s[side].battlefield.at(-1), { enteredTurn: 1 });
+  };
+  const [vault, monolith, ring] = [put('Mana Vault', 'human'), put('Grim Monolith', 'human'), put('Sol Ring', 'human')];
+  const out = await run('end_my_turn', {});
+  assert.match(out, /untapped, except Mana Vault, Grim Monolith, which don't untap during their untap step/);
+  assert.deepEqual([vault.tapped, monolith.tapped, ring.tapped], [true, true, false]);
+
+  // The Opponent's side too, including an Aura and a one-time freeze.
+  const ourVault = put('Mana Vault', 'agent');
+  const bear = put('Grizzly Bears', 'agent');
+  const frozen = put('Llanowar Elves', 'agent');
+  frozen.note = "doesn't untap during its controller's next untap step";
+  g.place('human', 'battlefield', g.mk('Claustrophobia', 'p'));
+  await run('attach', { card: 'Claustrophobia', to: bear.id, side: 'player', free: true });
+  assert.match(await run('start_my_turn', {}), /Mana Vault, Grizzly Bears, Llanowar Elves stayed tapped: they don't untap during your untap step/);
+  assert.deepEqual([ourVault.tapped, bear.tapped, frozen.tapped, frozen.note], [true, true, true, undefined]);
+  g.untapStep('agent'); // the Opponent's next untap step
+  assert.equal(frozen.tapped, false, 'the freeze was for one untap step');
+  assert.equal(bear.tapped, true, 'Claustrophobia keeps holding it');
+});
+
+await test('paying for the player taps Mana Vault last, not on a one-drop', async () => {
+  const { runTool } = await import('../src/tools.js');
+  putRockAndPoisonCards();
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper', firstPlayer: 'human' }, cards);
+  const run = (n, i) => runTool({ game: g, cards }, n, i);
+  for (const n of ['Mana Vault', 'Island']) g.playerPermanent({ action: 'add', name: n, from: 'elsewhere' });
+  const out = await run('player_cast', { card: 'Sol Ring' });
+  assert.match(out, /tapped Island/);
+  assert.equal(g.s.human.battlefield.find((c) => c.name === 'Mana Vault').tapped, false);
+});
+
+await test('poison: infect damage is poison counters instead of life, toxic adds poison, 10 is lethal', async () => {
+  const { runTool } = await import('../src/tools.js');
+  putRockAndPoisonCards();
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper' }, cards);
+  const run = (n, i) => runTool({ game: g, cards }, n, i);
+  for (const n of ['Blighted Agent', 'Venomous Rat']) g.place('agent', 'battlefield', g.mk(n));
+  let out = await run('combat_damage', { to: 'player', hits: [{ source: 'Blighted Agent', amount: 3 }, { source: 'Venomous Rat', amount: 2 }] });
+  assert.match(out, /Cooper lost 2 life \(combat damage: Venomous Rat 2\) → 38\. Cooper got 4 poison counters \(Blighted Agent 3 \(infect\), Venomous Rat 1 \(toxic\)\) → 4\/10/);
+  assert.deepEqual([g.s.human.life, g.s.human.poison, g.publicView().human.poison], [38, 4, 4]);
+  assert.match(g.agentSnapshot(), /life 38 \| poison 4\/10/);
+  // The player's infect attacker hits the Opponent: poison, not life.
+  out = await run('combat_damage', { to: 'you', hits: [{ source: 'Blighted Agent', amount: 8 }] });
+  assert.match(out, /Opponent got 8 poison counters \(Blighted Agent 8 \(infect\)\) → 8\/10/);
+  assert.equal(g.s.agent.life, 40);
+  // Proliferate, then lethal.
+  out = await run('poison_counters', { player: 'you', amount: 2, reason: 'proliferate' });
+  assert.match(out, /→ 10\/10\. That's 10 poison counters: you lose\. Call end_game\./);
+});
+
+await test('auras: cast onto a target, stop attacks, and go to the graveyard when it leaves', async () => {
+  const { runTool } = await import('../src/tools.js');
+  putAttachmentCards();
+  const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper' }, cards);
+  const run = (n, i) => runTool({ game: g, cards }, n, i);
+  Object.assign(g.s, { turn: 3, active: 'human' });
+  g.place('agent', 'battlefield', g.mk('Grizzly Bears'));
+  const bear = g.s.agent.battlefield.at(-1);
+  bear.enteredTurn = 1;
+  for (const n of ['Plains', 'Island']) g.playerPermanent({ action: 'add', name: n });
+
+  // The player's Pacifism on the Opponent's bear.
+  let out = await run('player_cast', { card: 'Pacifism', attach_to: bear.id });
+  assert.match(out, new RegExp(`attached Pacifism \\(p\\d+\\) to Grizzly Bears \\(${bear.id}\\)`));
+  g.s.active = 'agent';
+  await assert.rejects(run('attack', { attackers: [bear.id] }), /Grizzly Bears can't attack: Pacifism is attached to it/);
+
+  // The Opponent's Rancor on its own bear, attached as it resolves.
+  g.s.agent.hand.push(g.mk('Rancor'));
+  g.place('agent', 'battlefield', g.mk('Forest'));
+  out = await run('cast_spell', { card: 'Rancor', tap: [g.s.agent.battlefield.at(-1).id], attach_to: bear.id });
+  assert.match(out, /Grizzly Bears is now 4\/2 with trample/);
+
+  // The bear leaves: both Auras go to their owners' graveyards.
+  out = await run('move_card', { card: bear.id, to: 'exile' });
+  assert.match(out, /Pacifism went to the graveyard: what it enchanted left the battlefield/);
+  assert.match(out, /Rancor went to the graveyard/);
+  assert.deepEqual([g.s.human.graveyard.map((c) => c.name), g.s.agent.graveyard.map((c) => c.name)], [['Pacifism'], ['Rancor']]);
 });
 
 await test("player_cast taps the player's lands, and refuses when they're short", async () => {

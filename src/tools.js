@@ -38,6 +38,7 @@ export const TOOLS = [
     targets: str('What it targets, in plain words (e.g. "p7 Rhystic Study").'),
     resolves_to: zone('Where it ends up. Default: battlefield for permanents, graveyard for instants/sorceries. Use "countered" if it was countered.', ['countered']),
     note: str('Anything worth logging (X value, modes chosen, kicker).'),
+    attach_to: str('For an Aura: the permanent it enchants (id or name). It gets attached as it resolves.'),
   }, ['card']),
   tool('activate_ability', 'Activate an ability of one of your cards (including mana abilities if they matter, equip, loot, sacrifice outlets).', {
     card: str('Card id or name.'),
@@ -62,14 +63,25 @@ export const TOOLS = [
     tapped: bool('true = tap, false = untap.'),
     side: { type: 'string', enum: ['you', 'player'] },
   }, ['cards', 'tapped']),
-  tool('add_counters', 'Put counters on permanents (yours or the player\'s), or remove them with a negative amount. Use it for every +1/+1, -1/-1, loyalty, shield, oil or other counter; +1/+1 and -1/-1 cancel out automatically.', {
+  tool('add_counters', 'Put counters on permanents (yours or the player\'s), or remove them with a negative amount. Use it for every +1/+1, -1/-1, loyalty, shield, oil, hone or other counter; +1/+1 and -1/-1 cancel out automatically, and each hone counter on an Equipment gives the equipped creature +1/+0. Counters stay on a card until it leaves the battlefield, including when Equipment moves to another creature.', {
     cards: { type: 'array', items: { type: 'string' }, description: 'Card ids, e.g. ["c12"], or several for "each creature you control".' },
     kind: str('"+1/+1", "-1/-1", "loyalty", "shield", "oil", …'),
     amount: num('How many on each card. Negative removes. Default 1.'),
   }, ['cards', 'kind']),
-  tool('set_card_note', 'Attach a note to a permanent: damage marked, auras/equipment attached, "animated 3/3", "goaded". (Counters go through add_counters.) Empty note clears it.', {
+  tool('attach', "Attach an Equipment or Aura, either player's: equip (it checks it's that player's turn and pays the equip cost: your sources in tap, or the player's untapped mana automatically), an Aura onto its target, or anything an effect attaches (free: true). It remembers what's attached to what, moves it off the creature it was on, adds its bonuses to the creature's size and keywords (haste included), and cleans up when either one leaves the battlefield. Never track equipment or auras in notes.", {
+    card: str('The Equipment or Aura: id (c40 / p12) or name.'),
+    to: str('What it attaches to: id or name. Equipment only goes on its controller\'s creatures.'),
+    side: { type: 'string', enum: ['you', 'player'], description: 'Whose Equipment or Aura it is. Default: you.' },
+    tap: list("For equip: the sources that pay. Yours: required when equip costs mana. The player's: only if they said what they tapped."),
+    free: bool('An effect or a resolving spell attached it, not the equip ability: no cost, any time.'),
+  }, ['card', 'to']),
+  tool('unattach', 'Take an Equipment or Aura off what it is attached to (an unattach effect, or fixing a mistake). It stays on the battlefield. Moving it to another creature is just attach.', {
+    card: str('The Equipment or Aura: id or name.'),
+    side: { type: 'string', enum: ['you', 'player'], description: 'Whose it is. Default: you.' },
+  }, ['card']),
+  tool('set_card_note', 'Attach a note to a permanent: damage marked, "animated 3/3", "goaded". Not for equipment or auras (use attach) or counters (use add_counters). Empty note clears it.', {
     card: str('Card id.'),
-    note: str('The note, e.g. "equipped with c40 Swiftfoot Boots".'),
+    note: str('The note, e.g. "3 damage marked" or "goaded".'),
     side: { type: 'string', enum: ['you', 'player'] },
   }, ['card', 'note']),
   tool('create_tokens', 'Create tokens on your battlefield.', {
@@ -106,15 +118,37 @@ export const TOOLS = [
   tool('shuffle_library', 'Shuffle your library.'),
 
   // --- both players ---
-  tool('change_life', 'Change a life total. Negative to lose life.', {
+  tool('combat_damage', "Record combat damage to a player, once per combat after blocks: list every creature that dealt damage to them and how much. Use it both when your attackers hit the player and when the player's attackers hit you. It lowers their life, gives poison counters instead for infect (and adds toxic's poison), and counts commander damage on its own (21 from one commander is lethal), so never call change_life or commander_damage for the same damage.", {
+    to: { type: 'string', enum: ['you', 'player'], description: 'Who took the damage.' },
+    hits: {
+      type: 'array',
+      description: 'One entry per creature that dealt combat damage to that player.',
+      items: {
+        type: 'object',
+        properties: {
+          source: str('The attacking creature: id (c12 / p7) or name.'),
+          amount: num('Damage it dealt to the player.'),
+          commander: bool("Set true only for the player's commander when it isn't recorded on their battlefield."),
+        },
+        required: ['source', 'amount'],
+      },
+    },
+  }, ['to', 'hits']),
+  tool('poison_counters', 'Give or remove poison counters outside combat: proliferate, an ability, or a correction. Combat damage from infect or toxic creatures is counted by combat_damage. 10 poison counters and that player loses.', {
+    player: { type: 'string', enum: ['you', 'player'] },
+    amount: num('Poison counters to add, or negative to remove.'),
+    reason: str('Why.'),
+  }, ['player', 'amount']),
+  tool('change_life', 'Change a life total for anything except combat damage (combat damage goes through combat_damage). Negative to lose life.', {
     player: { type: 'string', enum: ['you', 'player'] },
     amount: num('Change, e.g. -3 or 2.'),
     reason: str('Why.'),
   }, ['player', 'amount']),
-  tool('commander_damage', 'Record combat damage dealt by a commander (also reduces life — do not call change_life for the same damage).', {
+  tool('commander_damage', 'Fix commander damage by hand: commander combat damage that was missed, or a correction (a negative amount takes it back). Normal combat goes through combat_damage.', {
     to: { type: 'string', enum: ['you', 'player'], description: 'Who took the damage.' },
-    commander: str('Commander name.'),
-    amount: num('Damage dealt.'),
+    commander: str('Commander name or id.'),
+    amount: num('Damage to add, or negative to take back.'),
+    life_already_changed: bool('True if the life total already includes this damage (e.g. it went through change_life by mistake), so only the commander damage is recorded.'),
   }, ['to', 'commander', 'amount']),
 
   // --- the player's paper cards ---
@@ -123,6 +157,7 @@ export const TOOLS = [
     from: zone("Where they cast it from. Default: the command zone for their commander, otherwise hand."),
     tap: list('Only if the player said what they tapped: their permanent ids or names. Otherwise leave it out and the likeliest sources are tapped.'),
     x: num('The value of X, for spells with X in the cost.'),
+    attach_to: str('For an Aura: the permanent it enchants (id or name).'),
     cost: str('Only if they pay something other than the printed cost (a reduction, an alternative cost, kicker), e.g. "{1}{U}". Commander tax is added for you.'),
     free: bool('They cast it without paying its mana cost (cascade, free spells).'),
     targets: str('What it targets, in plain words.'),
@@ -140,14 +175,17 @@ export const TOOLS = [
     action: { type: 'string', enum: ['add', 'remove', 'update'] },
     name: str('Card name (for add) or name/id (for remove/update).'),
     id: str('Their permanent id (p12) for remove/update.'),
-    to: zone('For remove: where it went. Default graveyard.'),
+    to: zone('For remove: where it went. Default graveyard. "hand" adds one to their hand count.'),
+    from: zone('For add: where it came from. Default: "hand" for a land they played (their hand count goes down), otherwise not from their hand. Say "library" for a land a ramp spell fetched, or "hand" for something put onto the battlefield from their hand.', ['elsewhere']),
     tapped: bool('Tapped state.'),
-    note: str('Counters, attachments, etc.'),
+    note: str('Anything else worth noting. Not counters (add_counters) or equipment and auras (attach).'),
     count: num('For add: how many copies (tokens).'),
     token: bool('For add: it is a token.'),
   }, ['action']),
-  tool('player_info', "Record other public information about the player: hand size, cards in their graveyard/exile that didn't come from the battlefield or a spell they cast (discards, mill), or a free-form note.", {
-    hand_count: num('Cards in their hand now.'),
+  tool('player_info', "Record other public information about the player: extra draws, discards, their exact hand size, cards in their graveyard/exile that didn't come from the battlefield or a spell they cast (mill), or a free-form note. Their normal draw each turn, lands they play and spells they cast from hand are counted automatically.", {
+    drew: num('Extra cards they drew (not their normal draw for the turn, which is counted already).'),
+    discarded: list('Cards they discarded from their hand.'),
+    hand_count: num('Their exact hand size, only to correct the count.'),
     graveyard_add: list('Card names that went to their graveyard.'),
     exile_add: list('Card names that went to their exile.'),
     note: str('Anything else worth remembering this game.'),
@@ -162,14 +200,31 @@ export const TOOLS = [
     lesson: str('One sentence, specific and actionable.'),
     category: { type: 'string', enum: ['habit', 'blind_spot', 'strength', 'goal', 'deck'], description: 'Kind of note.' },
   }, ['lesson', 'category']),
-  tool('end_game', 'The game is over (life 0, 21 commander damage, decking, concession). Records the result and lessons in your long-term memory.', {
+  tool('end_game', 'The game is over (life 0, 21 commander damage, 10 poison counters, decking, concession). Records the result and lessons in your long-term memory.', {
     winner: { type: 'string', enum: ['you', 'player', 'draw'], description: 'you = you won, player = they won.' },
     summary: str('Two sentences: how the game went and what decided it.'),
     lessons: list('1–3 lessons for the player from this game.'),
   }, ['winner', 'summary']),
 ];
 
-export async function runTool({ game, cards, rules, profile }, name, input) {
+// Every tool call ends with a state-based check on attachments: an Aura whose
+// permanent left goes to the graveyard, Equipment falls off and stays.
+export async function runTool(ctx, name, input) {
+  const result = await dispatch(ctx, name, input);
+  const settled = ctx.game?.settleAttachments?.() || '';
+  return settled && typeof result === 'string' ? `${result} ${settled}` : result;
+}
+
+// After a spell resolves onto the battlefield, attach it (an Aura) to its target.
+function attachResolved(g, side, card, to) {
+  const arr = g.s[side].battlefield;
+  const want = String(card).toLowerCase();
+  const hit = [...arr].reverse().find((c) => c.id.toLowerCase() === want || c.name.toLowerCase() === want || c.name.toLowerCase().startsWith(want));
+  if (!hit) return ' (It isn\'t on the battlefield, so nothing was attached.)';
+  return ` ${g.attach(hit.id, to, { side: side === 'agent' ? 'you' : 'player', free: true })}`;
+}
+
+async function dispatch({ game, cards, rules, profile }, name, input) {
   const g = game;
   switch (name) {
     case 'start_my_turn':
@@ -184,8 +239,14 @@ export async function runTool({ game, cards, rules, profile }, name, input) {
       return g.drawCards(input.count || 1);
     case 'play_land':
       return g.playLand(input.card, { tapped: input.tapped, extra: input.extra });
-    case 'cast_spell':
-      return g.castSpell(input.card, { from: input.from, tap: input.tap, targets: input.targets, resolvesTo: input.resolves_to, note: input.note });
+    case 'cast_spell': {
+      const result = g.castSpell(input.card, { from: input.from, tap: input.tap, targets: input.targets, resolvesTo: input.resolves_to, note: input.note });
+      return input.attach_to ? result + attachResolved(g, 'agent', input.card, input.attach_to) : result;
+    }
+    case 'attach':
+      return g.attach(input.card, input.to, { side: input.side, tap: input.tap, free: input.free });
+    case 'unattach':
+      return g.unattach(input.card, { side: input.side });
     case 'activate_ability':
       return g.activate(input.card, { tapSelf: input.tap_self, tap: input.tap, description: input.description });
     case 'attack':
@@ -212,19 +273,25 @@ export async function runTool({ game, cards, rules, profile }, name, input) {
       return g.changeControl(input.card, input.to, { note: input.note, tapped: input.tapped });
     case 'shuffle_library':
       return g.shuffleLibrary();
+    case 'combat_damage':
+      return g.combatDamage(input.to, input.hits);
+    case 'poison_counters':
+      return g.addPoison(input.player, input.amount, input.reason);
     case 'change_life':
+      g.checkLifeReason(input.amount, input.reason);
       return g.changeLife(input.player, input.amount, input.reason);
     case 'commander_damage':
-      return g.commanderDamage(input.to, input.commander, input.amount);
+      return g.commanderDamage(input.to, input.commander, input.amount, { lifeAlreadyChanged: !!input.life_already_changed });
     case 'player_permanent': {
       if (input.action === 'add' && input.name) await cards.lookup(input.name);
       const result = g.playerPermanent(input);
       const text = input.action === 'add' ? cards.text(input.name) : '';
-      return text ? `${result}. Oracle: ${text}` : result;
+      return text ? `${result.replace(/\.$/, '')}. Oracle: ${text}` : result;
     }
     case 'player_cast': {
       await cards.lookup(input.card);
-      const result = g.playerCast(input.card, { from: input.from, tap: input.tap, x: input.x, cost: input.cost, free: input.free, targets: input.targets, resolvesTo: input.resolves_to, note: input.note });
+      let result = g.playerCast(input.card, { from: input.from, tap: input.tap, x: input.x, cost: input.cost, free: input.free, targets: input.targets, resolvesTo: input.resolves_to, note: input.note });
+      if (input.attach_to) result += attachResolved(g, 'human', input.card, input.attach_to);
       const text = cards.text(input.card);
       return text ? `${result} Oracle: ${text}` : result;
     }

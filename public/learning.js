@@ -145,8 +145,11 @@ export function explain(card = {}) {
     const ctr = Object.entries(card.counters || {})
       .map(([k, n]) => (k === 'loyalty' ? `loyalty ${n}` : n > 1 ? `${n} ${k} counters` : `a ${k} counter`))
       .join(', ');
-    if (card.size) now.push(`Power/toughness right now: ${card.size}${ctr ? ` (with ${ctr})` : ''}.`);
-    else if (ctr) now.push(`Counters: ${ctr}.`);
+    if (card.size) {
+      const why = card.sizeFrom?.length ? ` (printed ${card.printed}; ${card.sizeFrom.join(', ')})` : ctr ? ` (with ${ctr})` : '';
+      now.push(`Power/toughness right now: ${card.size}${why}.`);
+      if (ctr && card.sizeFrom?.length) now.push(`Counters: ${ctr}.`);
+    } else if (ctr) now.push(`Counters: ${ctr}.`);
     if (card.tapped) now.push(isCreature(card) ? "Tapped: it can't attack or block until it untaps." : 'Tapped: its {T} abilities are used until it untaps.');
     if (card.sick) now.push("Arrived this turn: it can't attack or use {T} abilities yet, but it can block.");
     if (card.note) now.push(`Note: ${card.note}.`);

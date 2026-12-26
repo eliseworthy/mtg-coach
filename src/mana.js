@@ -182,7 +182,8 @@ function match(pips, units) {
 
 function optionScore(opt, src) {
   const colors = new Set(opt.units.flat().filter((c) => c !== 'C')).size;
-  return 1 + colors * 10 + (src.creature ? 25 : 0) + (opt.sacrifice ? 200 : 0) + (opt.caveat ? 60 : 0) + (opt.pain ? 4 : 0);
+  // A rock that doesn't untap (Mana Vault, Grim Monolith) is nearly as costly as a sacrifice.
+  return 1 + colors * 10 + (src.creature ? 25 : 0) + (src.stays ? 150 : 0) + (opt.sacrifice ? 200 : 0) + (opt.caveat ? 60 : 0) + (opt.pain ? 4 : 0);
 }
 const WASTE = 12; // mana left floating is worth avoiding about as much as tapping a land
 

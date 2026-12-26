@@ -118,17 +118,23 @@ function counterBadges(c) {
   const list = Object.entries(c?.counters || {});
   if (!list.length && !c?.pt) return '';
   const badges = list.map(([k, n]) => `<span class="ctr ${ctrKind(k)}">${esc(ctrLabel(k, n))}</span>`).join('');
-  return `<span class="counters">${badges}${c.pt ? `<span class="pt" title="Power/toughness with counters">${esc(c.pt)}</span>` : ''}</span>`;
+  const why = c.sizeFrom?.length ? `Printed ${c.printed}; ${c.sizeFrom.join(', ')}` : 'Power/toughness right now';
+  return `<span class="counters">${badges}${c.pt ? `<span class="pt" title="${esc(why)}">${esc(c.pt)}</span>` : ''}</span>`;
 }
 
 function chip(c, { cmd = false, tags = false } = {}) {
   const cls = ['chip', c.tapped && 'tapped', c.sick && 'sick', c.token && 'token', cmd && 'cmd'].filter(Boolean).join(' ');
   const ctrText = Object.entries(c.counters || {}).map(([k, n]) => ctrLabel(k, n)).join(', ');
-  const title = [c.id, c.text, ctrText && `Counters: ${ctrText}${c.pt ? ` (now ${c.pt})` : ''}`, c.sick ? 'Summoning sick' : ''].filter(Boolean).join('\n');
+  const attached = (c.attachments || []).map((a) => `${a.kind === 'aura' ? 'Enchanted by' : 'Equipped with'} ${a.name}`);
+  const title = [c.id, c.text, ctrText && `Counters: ${ctrText}${c.pt ? ` (now ${c.pt})` : ''}`, ...attached, c.attachedTo && `Attached to ${c.attachedTo.name}`, c.sick ? 'Summoning sick' : ''].filter(Boolean).join('\n');
+  const attachLine = [
+    ...(c.attachments || []).map((a) => `<span class="attach">${a.kind === 'aura' ? 'Enchanted by' : 'Equipped with'} ${esc(a.name)}</span>`),
+    c.attachedTo ? `<span class="attach on">On ${esc(c.attachedTo.name)}</span>` : '',
+  ].join('');
   const tax = cmd && c.tax ? ` <small>(+${c.tax})</small>` : '';
   const combat = tags && learning ? combatTags(c) : [];
   const tagLine = combat.length ? `<span class="tags">${combat.map(esc).join(' · ')}</span>` : '';
-  return `<span class="${cls}" data-id="${esc(c.id)}" title="${esc(title)}">${esc(c.name)}${tax}${counterBadges(c)}${tagLine}${c.note ? `<span class="note">${esc(c.note)}</span>` : ''}</span>`;
+  return `<span class="${cls}" data-id="${esc(c.id)}" title="${esc(title)}">${esc(c.name)}${tax}${counterBadges(c)}${tagLine}${attachLine}${c.note ? `<span class="note">${esc(c.note)}</span>` : ''}</span>`;
 }
 
 function zone(label, cards, opts) {
@@ -138,7 +144,11 @@ function zone(label, cards, opts) {
 
 function zones(side) {
   const lands = side.battlefield.filter((c) => c.type.includes('land') && !c.type.includes('creature'));
-  const other = side.battlefield.filter((c) => !lands.includes(c));
+  // Each Equipment or Aura sits right after the permanent it's on.
+  const rest = side.battlefield.filter((c) => !lands.includes(c));
+  const ids = new Set(rest.map((c) => c.id));
+  const other = rest.filter((c) => !c.attachedTo || !ids.has(c.attachedTo.id)).flatMap((c) => [c, ...rest.filter((a) => a.attachedTo?.id === c.id)]);
+  for (const c of rest) if (!other.includes(c)) other.push(c);
   const html = [
     zone('Command zone', side.command, { cmd: true }),
     zone('Battlefield', other, { tags: true }),
@@ -167,8 +177,8 @@ function render(v) {
   $('#agentDeckName').textContent = a.deckName || '';
   $('#agentLife').textContent = a.life;
   $('#agentLife').classList.toggle('low', a.life <= 10);
-  const cmdDmg = (d) => Object.entries(d || {}).map(([n, k]) => `${esc(n)}: ${k}/21`).join(', ');
-  $('#agentCounts').innerHTML = [`Hand ${a.handCount}`, `Library ${a.libraryCount}`, `Mana open ${a.openMana ?? 0}`, cmdDmg(a.commanderDamageTaken) && `Cmdr dmg ${cmdDmg(a.commanderDamageTaken)}`, v.active === 'agent' && (v.landPlayed ? 'Land played' : 'Land available')].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
+  $('#agentCmdDmg').innerHTML = commanderDamage(a.commanderDamageTaken, h.commanders, 'you', a.poison);
+  $('#agentCounts').innerHTML = [`Hand ${a.handCount}`, `Library ${a.libraryCount}`, `Mana open ${a.openMana ?? 0}`, v.active === 'agent' && (v.landPlayed ? 'Land played' : 'Land available')].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
   $('#agentSpells').innerHTML = spellStrip(v);
   $('#agentZones').innerHTML = zones(a);
   $('#agentHand').innerHTML = a.hand ? zone('Hand (hidden from you)', a.hand) : '';
@@ -177,7 +187,8 @@ function render(v) {
   $('#humanDeckName').textContent = h.deckName || '';
   $('#humanLife').textContent = h.life;
   $('#humanLife').classList.toggle('low', h.life <= 10);
-  $('#humanCounts').innerHTML = [`Hand ${h.handCount ?? '?'}`, `Mana open ${h.openMana ?? 0}`, cmdDmg(h.commanderDamageTaken) && `Cmdr dmg ${cmdDmg(h.commanderDamageTaken)}`].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
+  $('#humanCmdDmg').innerHTML = commanderDamage(h.commanderDamageTaken, a.commanders, 'opponent', h.poison);
+  $('#humanCounts').innerHTML = [`Hand ${h.handCount ?? '?'}`, `Mana open ${h.openMana ?? 0}`].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
   $('#humanZones').innerHTML = zones(h);
   renderHand(v);
 
@@ -263,13 +274,13 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- your hand (private coach) ----------
 let deckListFor = null;
-let seenHumanIds = null;
-let seenHumanGame = null;
 
 const handNames = () => (view?.human.privateHand || []).map((c) => c.name);
 
 function renderHand(v) {
   const hand = v.human.privateHand || [];
+  const unlisted = (v.human.handCount ?? 0) - hand.length;
+  $('#handNote').textContent = hand.length && unlisted > 0 ? `You're holding ${v.human.handCount} cards and ${unlisted === 1 ? "one isn't" : `${unlisted} aren't`} listed here. Add ${unlisted === 1 ? 'it' : 'them'} for better advice.` : '';
   $('#handChips').innerHTML = hand.length
     ? hand.map((c) => `<span class="chip" data-id="${esc(c.id)}" title="${esc(c.text || '')}">${esc(c.name)}<button type="button" class="x" data-remove="${esc(c.id)}" aria-label="Remove ${esc(c.name)}">×</button></span>`).join('')
     : '<span class="empty">Add the cards you\'re holding to get advice on your options.</span>';
@@ -277,30 +288,6 @@ function renderHand(v) {
     deckListFor = v.id;
     $('#deckNames').innerHTML = [...new Set(v.humanDeckNames || [])].map((n) => `<option value="${esc(n)}">`).join('');
   }
-  prunePlayed(v);
-}
-
-// When a card you were holding shows up on your side of the table, take it
-// out of your hand automatically.
-function prunePlayed(v) {
-  const mine = [...v.human.battlefield, ...v.human.graveyard, ...v.human.exile].filter((c) => !c.token);
-  if (seenHumanGame !== v.id || !seenHumanIds) {
-    seenHumanGame = v.id;
-    seenHumanIds = new Set(mine.map((c) => c.id));
-    return;
-  }
-  const fresh = mine.filter((c) => !seenHumanIds.has(c.id));
-  fresh.forEach((c) => seenHumanIds.add(c.id));
-  const hand = handNames();
-  let changed = false;
-  for (const c of fresh) {
-    const i = hand.findIndex((n) => n.toLowerCase() === c.name.toLowerCase());
-    if (i >= 0) {
-      hand.splice(i, 1);
-      changed = true;
-    }
-  }
-  if (changed) saveHand(hand);
 }
 
 async function saveHand(hand) {
@@ -550,6 +537,31 @@ $('#transcript').addEventListener('click', (e) => {
   const b = e.target.closest('.report-this');
   if (b) openBugReport({ about: b.dataset.about });
 });
+
+// Ways to lose besides life, under the life total: commander damage (one row
+// per commander that can deal it, out of 21; the bar takes the color of whose
+// commander it is) and poison counters (out of 10, once there are any).
+function trackRow(name, short, k, max, what) {
+  const close = max === 21 ? 15 : 7;
+  const state = k >= max ? ' lethal' : k >= close ? ' close' : '';
+  const label = `${name}: ${k} of ${max} ${what}${k >= max ? ', lethal' : k >= close ? `, ${max - k} from lethal` : ''}`;
+  return `<div class="cmd-row${state}" role="meter" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="${max}" aria-valuenow="${Math.min(k, max)}" title="${esc(label)}. ${max} is lethal.">
+    <span class="cmd-name">${esc(short)}</span>
+    <span class="cmd-bar"><span style="width:${Math.min(100, (k / max) * 100).toFixed(1)}%"></span></span>
+    <span class="cmd-num">${k >= max ? 'Lethal' : `${k}/${max}`}</span>
+  </div>`;
+}
+
+function commanderDamage(taken = {}, commanders = [], from, poison = 0) {
+  const names = [...new Set([...(commanders || []), ...Object.keys(taken || {})])];
+  const out = [];
+  if (names.length) {
+    const rows = names.map((n) => trackRow(n, n.split(',')[0], taken?.[n] || 0, 21, 'commander damage'));
+    out.push(`<div class="cmd-dmg-label">Commander damage taken</div><div class="cmd-rows from-${from}">${rows.join('')}</div>`);
+  }
+  if (poison > 0) out.push(`<div class="cmd-rows from-poison">${trackRow('Poison counters', 'Poison counters', poison, 10, 'poison counters')}</div>`);
+  return out.join('');
+}
 
 function renderTranscript() {
   const t = $('#transcript');

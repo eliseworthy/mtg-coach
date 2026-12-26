@@ -143,6 +143,7 @@
           </div>
           <div id="agentLife" class="life" aria-label="Opponent's life">40</div>
         </div>
+        <div id="agentCmdDmg" class="cmd-dmg"></div>
         <div id="agentCounts" class="counts"></div>
         <div id="agentSpells"></div>
         <div id="agentZones"></div>
@@ -195,11 +196,13 @@
           </div>
           <div id="humanLife" class="life" aria-label="Your life">40</div>
         </div>
+        <div id="humanCmdDmg" class="cmd-dmg"></div>
         <div id="humanCounts" class="counts"></div>
         <div id="humanZones"></div>
         <div class="hand-box">
           <h4>Your hand <span class="lock">Only the coach sees this, never your opponent</span></h4>
           <div id="handChips" class="chips"></div>
+          <p id="handNote" class="hand-note" aria-live="polite"></p>
           <form id="handForm" class="hand-add">
             <input id="handInput" list="deckNames" placeholder="Add a card to your hand…" autocomplete="off" aria-label="Add a card to your hand">
             <datalist id="deckNames"></datalist>

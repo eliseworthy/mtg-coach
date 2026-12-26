@@ -38,6 +38,13 @@ function emptySide(extra = {}) {
   };
 }
 
+const COLOR_LETTER = { white: 'W', blue: 'U', black: 'B', red: 'R', green: 'G' };
+const signed = (n) => (n >= 0 ? `+${n}` : String(n));
+const ptChange = (p, t) => `${signed(p)}/${signed(t)}`;
+
+// "Talrand", "talrand, sky summoner" and "Talrand Sky Summoner" are one card.
+const nameKey = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
 // "+1/+1", "-1/-1", "loyalty", or any other counter name, normalized.
 export function counterKind(kind) {
   const k = String(kind || '').trim().toLowerCase().replace(/\s*counters?$/, '').trim();
@@ -164,6 +171,11 @@ export class Game {
     if (c.commander && ['graveyard', 'exile', 'hand', 'library'].includes(zone)) {
       zone = 'command'; // owner always chooses the command zone
     }
+    // The player's hand is a count (plus the names they listed for the coach).
+    if (side === 'human' && zone === 'hand') {
+      this.joinedHand(c.name);
+      return `${c.name} went back to ${this.s.playerName}'s hand (${this.s.human.handCount} cards now).`;
+    }
     if (zone === 'battlefield') {
       c.tapped = !!tapped;
       c.enteredTurn = this.s.turn;
@@ -172,6 +184,7 @@ export class Game {
       delete c.enteredTurn;
       delete c.note;
       delete c.counters;
+      delete c.attachedTo;
     }
     const arr = this.s[side][zone];
     if (zone === 'library' && position === 'top') arr.unshift(c);
@@ -190,8 +203,15 @@ export class Game {
   }
 
   isSick(card) {
+    if (card.enteredTurn !== this.s.turn || !this.isCreature(card)) return false;
+    return !this.hasKeyword(card, 'haste');
+  }
+
+  // A keyword the card has printed, in its note, or from what's attached to it.
+  hasKeyword(card, word) {
     const text = card.token ? card.tokenText || '' : this.cards?.text(card.name) || '';
-    return card.enteredTurn === this.s.turn && this.isCreature(card) && !/haste/i.test(`${text} ${card.note || ''}`);
+    const re = new RegExp(`\\b${word}\\b`, 'i');
+    return re.test(`${text} ${card.note || ''}`) || [...this.attachmentBonus(card).keywords, ...this.staticBonus(card).keywords].some((k) => re.test(k));
   }
 
   commanderTax(side, name) {
@@ -241,24 +261,57 @@ export class Game {
     this.s.turn += 1;
     this.s.active = 'agent';
     this.s.landPlayed = false;
-    let untapped = 0;
-    for (const c of this.s.agent.battlefield) {
-      if (c.tapped) untapped++;
-      c.tapped = false;
-    }
+    const { untapped, stayed } = this.untapStep('agent');
     this.log('agent', 'began their turn');
     const firstTurn = this.s.turn === 1;
     const draw = skipDraw || firstTurn ? (firstTurn ? 'No draw on the first turn of the game.' : 'Skipped draw.') : this.drawCards(1);
-    return `Round ${roundOf(this.s.turn)} (your turn). Untapped ${untapped} permanent(s). ${draw}`;
+    const held = stayed.length ? ` ${stayed.join(', ')} stayed tapped: ${stayed.length === 1 ? "it doesn't" : "they don't"} untap during your untap step.` : '';
+    return `Round ${roundOf(this.s.turn)} (your turn). Untapped ${untapped} permanent(s).${held} ${draw}`;
+  }
+
+  // Why a permanent doesn't untap in its controller's untap step, or null:
+  // its own text ("Mana Vault doesn't untap during your untap step"), an Aura
+  // on it ("Enchanted creature doesn't untap…"), or a note from an effect.
+  doesntUntap(card) {
+    const own = card.token ? card.tokenText || '' : this.cards?.oracle?.(card.name) || '';
+    const names = [card.name, card.name.split(',')[0]].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    if (new RegExp(`(?:${names.join('|')}|this (?:creature|artifact|permanent|land)) doesn't untap during (?:your|its controller's) untap step`, 'i').test(own)) return card.name;
+    for (const a of this.attachmentsOf(card)) {
+      const t = a.token ? a.tokenText || '' : this.cards?.oracle?.(a.name) || '';
+      if (/(?:enchanted|equipped) (?:creature|permanent|artifact|land) doesn't untap during its controller's untap step/i.test(t)) return a.name;
+    }
+    if (/doesn't untap/i.test(card.note || '')) return 'a note';
+    return null;
+  }
+
+  // Untap a side's permanents, except the ones that don't untap. A note like
+  // "doesn't untap during its controller's next untap step" holds just once.
+  untapStep(side) {
+    let untapped = 0;
+    const stayed = [];
+    for (const c of this.s[side].battlefield) {
+      if (!c.tapped) continue;
+      const why = this.doesntUntap(c);
+      if (!why) {
+        c.tapped = false;
+        untapped++;
+        continue;
+      }
+      stayed.push(c.name);
+      if (why === 'a note' && /next untap step/i.test(c.note)) c.note = c.note.replace(/[^;.]*doesn't untap[^;.]*next untap step[;.]?\s*/i, '').trim() || undefined;
+    }
+    return { untapped, stayed };
   }
 
   endTurn() {
     if (this.s.active !== 'agent') throw new Error("It isn't your turn.");
     this.s.turn += 1;
     this.s.active = 'human';
-    for (const c of this.s.human.battlefield) c.tapped = false; // they untap their paper cards
+    const { stayed } = this.untapStep('human'); // they untap their paper cards
+    this.joinedHand(null); // and draw for the turn
     this.log('agent', 'passed the turn');
-    return `${this.s.playerName}'s turn (round ${roundOf(this.s.turn)}). Their recorded permanents were untapped.`;
+    const held = stayed.length ? `, except ${stayed.join(', ')}, which ${stayed.length === 1 ? "doesn't" : "don't"} untap during their untap step (if they pay to untap one, record it with player_permanent update)` : '';
+    return `${this.s.playerName}'s turn (round ${roundOf(this.s.turn)}). Their recorded permanents were untapped${held}, and they drew for the turn (${this.s.human.handCount} cards in hand). If something says they skip their draw, fix it with player_info.`;
   }
 
   playLand(ref, { tapped = false, extra = false } = {}) {
@@ -363,7 +416,9 @@ export class Game {
       if (!c.token && !this.isCreature(c) && this.cards?.isType(c.name, 'creature') === false) throw new Error(`${c.name} isn't a creature (if it's animated, say so with set_card_note first, e.g. "animated: 3/3 creature").`);
       if (c.tapped) throw new Error(`${c.name} is tapped and can't attack.`);
       if (this.isSick(c)) throw new Error(`${c.name} came in this turn and doesn't have haste.`);
-      if (!/vigilance/i.test(this.cards?.text(c.name) || '') && !/vigilance/i.test(c.note || '')) c.tapped = true;
+      const stop = this.attachmentBonus(c).cantAttack;
+      if (stop) throw new Error(`${c.name} can't attack: ${stop} is attached to it.`);
+      if (!this.hasKeyword(c, 'vigilance')) c.tapped = true;
       return `${c.name} (${c.id})`;
     });
     return this.log('agent', `attacked ${target} with ${names.join(', ')}`) + ' Now ask the player how they block, and wait for the answer before assigning damage.';
@@ -413,13 +468,253 @@ export class Game {
   // Power/toughness with +1/+1 and -1/-1 counters applied, e.g. "5/5". Null
   // for non-creatures or when the printed numbers aren't plain (like */*).
   currentPT(c) {
+    return this.sizeBreakdown(c)?.size ?? null;
+  }
+
+  // A creature's size right now and why: { printed: '4/4', size: '6/6',
+  // parts: ['The Borg Queen +2/+2'] }. Counters, what's attached, and static
+  // effects of permanents on the battlefield ("Artifact creatures you control
+  // get +2/+2") all count. Null for non-creatures and sizes like */*.
+  sizeBreakdown(c) {
     if (!this.isCreature(c)) return null;
     let p, t;
     if (c.token) [, p, t] = (c.tokenText || '').match(/(\d+)\/(\d+)/) || [];
     else ({ power: p, toughness: t } = this.cards?.stats?.(c.name) || {});
     if (!/^\d+$/.test(p ?? '') || !/^\d+$/.test(t ?? '')) return null;
+    let [power, tough] = [Number(p), Number(t)];
+    const parts = [];
     const d = (c.counters?.['+1/+1'] || 0) - (c.counters?.['-1/-1'] || 0);
-    return `${Number(p) + d}/${Number(t) + d}`;
+    if (d) parts.push(`counters ${ptChange(d, d)}`);
+    const a = this.attachmentBonus(c);
+    const s = this.staticBonus(c);
+    parts.push(...a.from, ...s.from);
+    power += d + a.power + s.power;
+    tough += d + a.toughness + s.toughness;
+    return { printed: `${p}/${t}`, size: `${power}/${tough}`, parts };
+  }
+
+  // ---------- static effects ----------
+  // Lines like "Artifact creatures you control get +2/+2", "Other Elves you
+  // control get +1/+1 and have haste", "Creatures your opponents control get
+  // -1/-1", "All creatures have haste" on permanents on the battlefield.
+  // Conditional or temporary ones ("as long as", "until end of turn", "for
+  // each", activated abilities) aren't counted.
+  staticEffects() {
+    // Remembered until a permanent enters, leaves, changes sides or gets a new note.
+    const key = ['agent', 'human'].map((sd) => this.s[sd].battlefield.map((c) => `${c.id}:${c.note || ''}`).join(',')).join('|');
+    if (this.fx?.key === key) return this.fx.list;
+    const out = [];
+    for (const side of ['agent', 'human']) {
+      for (const src of this.s[side].battlefield) {
+        const text = src.token ? src.tokenText || '' : this.cards?.oracle?.(src.name) || '';
+        for (const raw of text.replace(/\([^)]*\)/g, '').split(/\n|(?<=\.)\s+/)) {
+          const line = raw.trim().replace(/\.$/, '');
+          if (!line || /[:{]|until end of turn|as long as|for each|whenever|^when\b|^at\b|\bif\b|\bwhere\b|\bequipped\b|\benchanted\b|\btarget\b|\battacking\b|\bblocking\b|\b(?:un)?tapped\b/i.test(line)) continue;
+          const m = line.match(/^(?:(?:each|all) )?(other )?(.+?) (?:(you control|your opponents control) )?(?:gets? ([+-]\d+)\/([+-]\d+)(?: and (?:has|have) (.+))?|(?:has|have) (.+))$/i);
+          if (!m || /\b(?:and|or)\b/i.test(m[2])) continue;
+          const words = m[2].toLowerCase().split(/[\s,]+/).filter(Boolean);
+          if (!words.length || words.some((w) => !/^[a-z'-]+$/.test(w))) continue;
+          const keywords = (m[6] || m[7] || '')
+            .replace(/protection from (\w+) and from (\w+)/i, 'protection from $1, protection from $2')
+            .split(/,\s*(?:and\s+)?|\s+and\s+/)
+            .map((k) => k.trim().toLowerCase())
+            .filter(Boolean);
+          const scope = m[3] ? (m[3].toLowerCase() === 'you control' ? 'you' : 'opponents') : 'all';
+          out.push({ source: src, side, other: !!m[1], words, scope, power: Number(m[4] || 0), toughness: Number(m[5] || 0), keywords });
+        }
+      }
+    }
+    this.fx = { key, list: out };
+    return out;
+  }
+
+  // Does a static effect apply to this creature (on this side)?
+  affects(eff, c, side) {
+    if (!this.isCreature(c)) return false;
+    if (eff.other && c.id === eff.source.id) return false;
+    if (eff.scope === 'you' && side !== eff.side) return false;
+    if (eff.scope === 'opponents' && side === eff.side) return false;
+    const types = ` ${c.token ? c.tokenText || '' : this.cards?.typeLine(c.name) || ''} ${c.note || ''} `.toLowerCase();
+    const cost = c.token ? '' : String(this.cards?.get(c.name)?.mana_cost || '').toUpperCase();
+    const has = (w) => [w, w.replace(/s$/, ''), w.replace(/es$/, ''), w.replace(/ves$/, 'f'), w.replace(/ies$/, 'y'), w.replace(/ies$/, 'ie')].some((x) => x && new RegExp(`[\\s—-]${x}[\\s,]`).test(types));
+    return eff.words.every((w) => {
+      if (w === 'creature' || w === 'creatures') return true;
+      if (w === 'token' || w === 'tokens') return !!c.token;
+      if (w === 'nontoken') return !c.token;
+      if (COLOR_LETTER[w]) return cost.includes(COLOR_LETTER[w]);
+      if (w === 'colorless') return !c.token && !/[WUBRG]/.test(cost);
+      if (w.startsWith('non') && w.length > 3) return !has(w.slice(3).replace(/^-/, ''));
+      return has(w);
+    });
+  }
+
+  // What static effects add to a creature: size, keywords, and which cards.
+  staticBonus(c) {
+    const out = { power: 0, toughness: 0, keywords: [], from: [] };
+    const where = this.byId(c.id);
+    if (!where) return out;
+    for (const eff of this.staticEffects()) {
+      if (!this.affects(eff, c, where.side)) continue;
+      out.power += eff.power;
+      out.toughness += eff.toughness;
+      out.keywords.push(...eff.keywords);
+      if (eff.power || eff.toughness) out.from.push(`${eff.source.name} ${ptChange(eff.power, eff.toughness)}`);
+    }
+    out.keywords = [...new Set(out.keywords)];
+    return out;
+  }
+
+  // ---------- equipment and auras ----------
+  // An Equipment or Aura remembers what it's attached to (attachedTo = the
+  // host's id). The host's size and keywords include what's attached to it,
+  // and settleAttachments() cleans up when either one leaves the battlefield.
+
+  attachKind(card) {
+    const t = card.token ? String(card.tokenText || '').toLowerCase() : this.cards?.typeLine(card.name) || '';
+    if (/\bequipment\b/.test(t)) return 'equipment';
+    if (/\baura\b/.test(t)) return 'aura';
+    if (/\bfortification\b/.test(t)) return 'fortification';
+    return null;
+  }
+
+  // A battlefield card by exact id, on either side: { side, card }.
+  byId(id) {
+    for (const side of ['agent', 'human']) {
+      const card = this.s[side].battlefield.find((c) => c.id === id);
+      if (card) return { side, card };
+    }
+    return null;
+  }
+
+  attachmentsOf(card) {
+    return ['agent', 'human'].flatMap((side) => this.s[side].battlefield.filter((c) => c.attachedTo === card.id));
+  }
+
+  // What's attached adds: "Equipped creature gets +2/+0 and has trample."
+  // Bonuses that vary ("for each…") aren't counted.
+  attachmentBonus(card) {
+    const out = { power: 0, toughness: 0, keywords: [], cantAttack: null, from: [] };
+    for (const a of this.attachmentsOf(card)) {
+      let [p, t] = [0, 0];
+      // Each hone counter on an Equipment gives +1/+0: a rule of the counter, not card text.
+      if (this.attachKind(a) !== 'aura' && a.counters?.hone) p += a.counters.hone;
+      const text = a.token ? a.tokenText || '' : this.cards?.oracle?.(a.name) || this.cards?.text(a.name) || '';
+      for (const line of text.split(/\n|(?<=\.)\s+/)) {
+        const m = line.match(/^(?:equipped|enchanted) creature (?:gets ([+-]\d+)\/([+-]\d+)(?!\s+for each))?(?:\s*and)?(?:\s*has ([^.(]+))?/i);
+        if (m?.[1]) {
+          p += Number(m[1]);
+          t += Number(m[2]);
+        }
+        if (m?.[3]) {
+          const kw = m[3].replace(/protection from (\w+) and from (\w+)/i, 'protection from $1, protection from $2');
+          out.keywords.push(...kw.split(/,\s*(?:and\s+)?|\s+and\s+/).map((k) => k.trim().toLowerCase()).filter(Boolean));
+        }
+        if (/^enchanted creature can't attack/i.test(line)) out.cantAttack = a.name;
+      }
+      out.power += p;
+      out.toughness += t;
+      if (p || t) out.from.push(`${a.name}${a.counters?.hone ? ` (hone ×${a.counters.hone})` : ''} ${ptChange(p, t)}`);
+    }
+    out.keywords = [...new Set(out.keywords)];
+    return out;
+  }
+
+  // The mana part of "Equip {1}{W}", or null if equip costs something else.
+  equipCost(card) {
+    const text = this.cards?.oracle?.(card.name) || this.cards?.text(card.name) || '';
+    const m = text.match(/\bEquip\b[^{\n—]*((?:\{[^}]+\})+)/);
+    return m ? m[1] : null;
+  }
+
+  // Attach an Equipment or Aura (side: whose it is). Equip is the ability:
+  // sorcery speed, paid for. free: an effect or a resolving spell attached it.
+  attach(ref, to, { side = 'agent', tap = [], free = false } = {}) {
+    side = this.side(side);
+    const mine = side === 'agent';
+    const arr = this.s[side].battlefield;
+    const i = this.indexOf(arr, ref);
+    if (i < 0) throw new Error(`"${ref}" isn't on ${SIDE_NAME[side]} battlefield. It has: ${this.describeZone(side, 'battlefield')}`);
+    const att = arr[i];
+    const kind = this.attachKind(att);
+    if (!kind && (att.token || this.cards?.typeLine(att.name) != null)) throw new Error(`${att.name} isn't an Equipment or an Aura, so it can't be attached.`);
+    // Equipment equips its controller's creatures; an Aura can go on anything.
+    let host = null;
+    const hi = this.indexOf(this.s[side].battlefield, to);
+    if (hi >= 0) host = { side, card: this.s[side].battlefield[hi] };
+    else if (kind !== 'equipment') {
+      const other = side === 'agent' ? 'human' : 'agent';
+      const oi = this.indexOf(this.s[other].battlefield, to);
+      if (oi >= 0) host = { side: other, card: this.s[other].battlefield[oi] };
+    }
+    if (!host) {
+      const elsewhere = this.indexOf(this.s[side === 'agent' ? 'human' : 'agent'].battlefield, to) >= 0;
+      if (elsewhere) throw new Error(`${att.name} can only equip a creature ${mine ? 'you control' : `${this.s.playerName} controls`}.`);
+      throw new Error(`"${to}" isn't on the battlefield.`);
+    }
+    if (host.card.id === att.id) throw new Error(`${att.name} can't be attached to itself.`);
+    if (kind === 'equipment' && !this.isCreature(host.card)) throw new Error(`${host.card.name} isn't a creature, so it can't be equipped.`);
+
+    let paid = '';
+    const notes = [];
+    if (kind === 'equipment' && !free) {
+      const theirTurn = mine ? this.s.active === 'agent' : this.s.active === 'human';
+      if (!theirTurn) throw new Error(`Equip only as a sorcery, on ${mine ? 'your' : `${this.s.playerName}'s`} own turn. If an effect attached it, pass free: true.`);
+      const cost = this.equipCost(att);
+      if (cost && !/^\{0\}$/.test(cost)) {
+        if (mine) {
+          if (!tap?.length) throw new Error(`Equip ${att.name} costs ${cost}: list the sources you tap in "tap".`);
+          notes.push(...this.tapSources(tap));
+          paid = ` for ${cost}`;
+        } else {
+          const r = this.payForPlayer(cost, { tap, what: `equip ${att.name}` });
+          paid = ` for ${r.full}${r.tapped ? ` (tapped ${r.tapped})` : ''}`;
+          notes.push(...r.notes);
+        }
+      }
+    }
+    const was = att.attachedTo && att.attachedTo !== host.card.id ? this.byId(att.attachedTo)?.card : null;
+    att.attachedTo = host.card.id;
+    if (mine) this.spotlight(att, 'attached');
+    const size = this.currentPT(host.card);
+    const kw = this.attachmentBonus(host.card).keywords;
+    const msg = this.log(mine ? 'agent' : 'player', `attached ${att.name} (${att.id}) to ${host.card.name} (${host.card.id})${was ? `, moving it off ${was.name}` : ''}${paid}`);
+    return [`${msg}.`, size || kw.length ? `${host.card.name} is now${size ? ` ${size}` : ''}${kw.length ? `${size ? ' with' : ''} ${kw.join(', ')}` : ''}.` : '', notes.length ? `Note: ${notes.join('; ')}.` : ''].filter(Boolean).join(' ');
+  }
+
+  unattach(ref, { side = 'agent' } = {}) {
+    side = this.side(side);
+    const arr = this.s[side].battlefield;
+    const i = this.indexOf(arr, ref);
+    if (i < 0) throw new Error(`"${ref}" isn't on ${SIDE_NAME[side]} battlefield.`);
+    const att = arr[i];
+    if (!att.attachedTo) return `${att.name} isn't attached to anything.`;
+    const host = this.byId(att.attachedTo)?.card;
+    delete att.attachedTo;
+    return this.log(side === 'agent' ? 'agent' : 'player', `unattached ${att.name} (${att.id})${host ? ` from ${host.name}` : ''}; it stays on the battlefield`);
+  }
+
+  // State-based cleanup after every action: an Aura whose permanent left goes
+  // to the graveyard; Equipment stays on the battlefield, unattached.
+  settleAttachments() {
+    const notes = [];
+    for (let pass = 0; pass < 3; pass++) {
+      let changed = false;
+      for (const side of ['agent', 'human']) {
+        for (const a of [...this.s[side].battlefield]) {
+          if (!a.attachedTo || this.byId(a.attachedTo)) continue;
+          changed = true;
+          if (this.attachKind(a) === 'aura') {
+            this.place(side, 'graveyard', this.take(side, 'battlefield', a.id));
+            notes.push(this.log(side === 'agent' ? 'agent' : 'player', `${a.name} went to the graveyard: what it enchanted left the battlefield`));
+          } else {
+            delete a.attachedTo;
+            notes.push(this.log(side === 'agent' ? 'agent' : 'player', `${a.name} stays on the battlefield, unattached`));
+          }
+        }
+      }
+      if (!changed) break;
+    }
+    return notes.length ? `${notes.join('. ')}.` : '';
   }
 
   createTokens({ name, text = '', power, toughness, count = 1, tapped = false }) {
@@ -532,12 +827,168 @@ export class Game {
     return this.s[side].life <= 0 ? `${msg}. That's 0 or less — the game is over unless something says otherwise.` : msg;
   }
 
-  commanderDamage(to, commander, amount) {
+  // ---------- commander damage ----------
+  // 21 combat damage from the same commander is lethal (rule 903.10a), so it's
+  // tracked per commander, under the commander's real name.
+
+  // A player's commanders, wherever they are (even if the other player took one).
+  commandersOf(owner) {
+    const out = [];
+    for (const side of ['agent', 'human'])
+      for (const z of ALL_ZONES)
+        for (const c of this.s[side][z] || []) if (c.commander && (c.owner || side) === owner && !out.some((o) => o.name === c.name)) out.push({ id: c.id, name: c.name });
+    return out;
+  }
+
+  // Which of a player's commanders a name or card id means: "Talrand" finds
+  // "Talrand, Sky Summoner".
+  findCommander(owner, ref) {
+    const r = String(ref ?? '').trim();
+    if (!r) return null;
+    const k = nameKey(r);
+    const list = this.commandersOf(owner);
+    return (
+      list.find((c) => c.id.toLowerCase() === r.toLowerCase()) ||
+      list.find((c) => nameKey(c.name) === k) ||
+      list.find((c) => {
+        const full = nameKey(c.name);
+        const head = nameKey(c.name.split(',')[0]);
+        return (k.length >= 3 && full.startsWith(k)) || (head.length >= 3 && k.startsWith(head));
+      }) ||
+      null
+    );
+  }
+
+  // Commander damage a side has taken, per commander, with other spellings of
+  // the same commander (from older games) added together.
+  commanderDamageTally(side) {
+    const owner = side === 'agent' ? 'human' : 'agent';
+    const out = {};
+    for (const [n, k] of Object.entries(this.s[side].commanderDamageTaken || {})) {
+      const name = this.findCommander(owner, n)?.name || n;
+      if (k) out[name] = (out[name] || 0) + k;
+    }
+    return out;
+  }
+
+  // Adds (or, to correct a mistake, takes away) commander damage. Returns how
+  // much actually changed: it never goes below 0.
+  addCommanderDamage(side, name, n) {
+    const tally = this.commanderDamageTally(side);
+    const before = tally[name] || 0;
+    const after = Math.max(0, before + n);
+    if (after) tally[name] = after;
+    else delete tally[name];
+    this.s[side].commanderDamageTaken = tally;
+    return after - before;
+  }
+
+  commanderDamageNote(side, name) {
+    const k = this.s[side].commanderDamageTaken[name] || 0;
+    if (k < 21) return `Commander damage from ${name}: ${k}/21.`;
+    return side === 'agent'
+      ? `${name} has dealt you ${k} commander damage: that's lethal, you lose. Call end_game.`
+      : `${name} has dealt ${this.s.playerName} ${k} commander damage: that's lethal, ${this.s.playerName} loses. Call end_game.`;
+  }
+
+  // Record commander damage directly: damage that was forgotten, or a
+  // correction (negative). Normal combat goes through combatDamage.
+  commanderDamage(to, commander, amount, { lifeAlreadyChanged = false } = {}) {
     const side = this.side(to);
-    const d = this.s[side].commanderDamageTaken;
-    d[commander] = (d[commander] || 0) + amount;
-    const life = this.changeLife(to, -amount, `combat damage from commander ${commander}`);
-    return d[commander] >= 21 ? `${life}. ${commander} has dealt ${d[commander]} commander damage — that's lethal.` : `${life}. Commander damage from ${commander}: ${d[commander]}/21.`;
+    const owner = side === 'agent' ? 'human' : 'agent';
+    const n = Math.trunc(Number(amount));
+    if (!Number.isFinite(n) || n === 0) throw new Error('Give the damage as a whole number (negative only to correct a mistake).');
+    const known = this.commandersOf(owner);
+    const hit = this.findCommander(owner, commander);
+    if (!hit && known.length) throw new Error(`"${commander}" isn't ${owner === 'agent' ? 'one of your commanders' : `one of ${this.s.playerName}'s commanders`}. Commanders: ${known.map((c) => c.name).join(', ')}.`);
+    const name = hit?.name || String(commander).trim();
+    const delta = this.addCommanderDamage(side, name, n);
+    const label = side === 'agent' ? 'Opponent' : this.s.playerName;
+    const what = delta >= 0 ? `took ${delta} commander damage from ${name}` : `had ${-delta} commander damage from ${name} taken off (a correction)`;
+    const life = lifeAlreadyChanged || !delta ? this.log(side === 'agent' ? 'agent' : 'player', `${label} ${what} (life unchanged)`) : this.changeLife(to, -delta, delta > 0 ? `combat damage from commander ${name}` : `correcting commander damage from ${name}`);
+    return `${life}. ${this.commanderDamageNote(side, name)}`;
+  }
+
+  // Combat damage to a player: each attacker that got through and what it
+  // dealt. Commanders among them count toward commander damage on their own.
+  combatDamage(to, hits = []) {
+    const side = this.side(to);
+    const from = side === 'agent' ? 'human' : 'agent';
+    if (!Array.isArray(hits) || !hits.length) throw new Error('List each attacker that dealt damage and how much.');
+    const parts = [];
+    const fromCommanders = [];
+    const poison = [];
+    let total = 0;
+    let poisonTotal = 0;
+    for (const h of hits) {
+      const n = Math.trunc(Number(h?.amount));
+      if (!Number.isFinite(n) || n < 0) throw new Error(`Damage from ${h?.source || 'an attacker'} has to be a whole number, 0 or more.`);
+      const arr = this.s[from].battlefield;
+      const i = this.indexOf(arr, h?.source);
+      const card = i >= 0 ? arr[i] : null;
+      if (!card && from === 'agent') throw new Error(`"${h?.source}" isn't on your battlefield.`);
+      const name = card?.name || String(h?.source ?? '').trim();
+      if (!name) throw new Error('Each hit needs a source: the creature that dealt the damage.');
+      // The player's creatures may not all be recorded, so a name alone can
+      // still be their commander.
+      let commander = null;
+      if (card?.commander || (card && h.commander)) commander = card.name;
+      else if (!card) commander = this.findCommander(from, name)?.name || (h.commander ? name : null);
+      if (!n) continue;
+      // Infect damage to a player is poison counters, not life; toxic adds poison too.
+      const infect = this.hasInfect(card, name);
+      const tox = this.toxic(card, name);
+      if (infect) poison.push(`${name} ${n} (infect)`);
+      if (tox) poison.push(`${name} ${tox} (toxic)`);
+      poisonTotal += (infect ? n : 0) + tox;
+      if (!infect) {
+        total += n;
+        parts.push(`${name} ${n}${commander ? ' (commander)' : ''}`);
+      }
+      // Infect damage from a commander is still commander damage.
+      if (commander) fromCommanders.push([commander, n]);
+    }
+    if (!total && !poisonTotal && !fromCommanders.length) return 'No combat damage was dealt.';
+    const out = [];
+    if (total) out.push(this.changeLife(to, -total, `combat damage: ${parts.join(', ')}`).replace(/\.$/, ''));
+    if (poisonTotal) out.push(this.addPoison(to, poisonTotal, poison.join(', ')).replace(/\.$/, ''));
+    for (const [name, n] of fromCommanders) this.addCommanderDamage(side, name, n);
+    out.push(...[...new Set(fromCommanders.map(([name]) => name))].map((name) => this.commanderDamageNote(side, name)));
+    return out.join('. ');
+  }
+
+  // Poison counters: 10 and that player loses. Infect damage to a player is
+  // poison instead of life loss; toxic adds poison on top of the damage.
+  addPoison(who, amount, reason = '') {
+    const side = this.side(who);
+    const n = Math.trunc(Number(amount));
+    if (!Number.isFinite(n) || !n) throw new Error('Give a whole number of poison counters (negative to remove).');
+    const x = this.s[side];
+    x.poison = Math.max(0, (x.poison || 0) + n);
+    const label = side === 'agent' ? 'Opponent' : this.s.playerName;
+    const msg = this.log(side === 'agent' ? 'agent' : 'player', `${label} ${n > 0 ? 'got' : 'lost'} ${Math.abs(n)} poison counter${Math.abs(n) === 1 ? '' : 's'}${reason ? ` (${reason})` : ''} → ${x.poison}/10`);
+    return x.poison >= 10 ? `${msg}. That's 10 poison counters: ${side === 'agent' ? 'you lose' : `${this.s.playerName} loses`}. Call end_game.` : msg;
+  }
+
+  // Infect, from the card's keywords, what's attached, static effects or a note.
+  hasInfect(card, name) {
+    if (!card) return (this.cards?.keywords?.(name) || []).some((k) => /^infect$/i.test(k));
+    if (card.token) return /\binfect\b/i.test(`${card.tokenText || ''} ${card.note || ''}`);
+    return (this.cards?.keywords?.(card.name) || []).some((k) => /^infect$/i.test(k)) || /\binfect\b/i.test(card.note || '') || [...this.attachmentBonus(card).keywords, ...this.staticBonus(card).keywords].includes('infect');
+  }
+
+  // "Toxic 2": poison counters on top of combat damage to a player.
+  toxic(card, name) {
+    const text = card?.token ? card.tokenText || '' : this.cards?.oracle?.(card?.name || name) || '';
+    return Number(text.match(/\btoxic (\d+)/i)?.[1] || 0);
+  }
+
+  // change_life isn't for combat damage: that has to go through combatDamage
+  // so commander damage gets counted.
+  checkLifeReason(amount, reason = '') {
+    if (Number(amount) < 0 && /\b(combat|attack|attacked|attacking|unblocked)\b/i.test(reason)) {
+      throw new Error('Record combat damage with combat_damage (one call listing each attacker and its damage), so commander damage is counted. change_life is for everything else.');
+    }
   }
 
   // ---------- mana ----------
@@ -581,7 +1032,7 @@ export class Game {
         options = options.filter((o) => o.tap === false);
         if (!options.length) continue;
       }
-      out.sources.push({ id: c.id, name: c.name, options, creature });
+      out.sources.push({ id: c.id, name: c.name, options, creature, stays: !!this.doesntUntap(c) });
     }
     return out;
   }
@@ -693,7 +1144,7 @@ export class Game {
     const isPermanent = this.cards?.isType(cardName, 'instant') !== true && this.cards?.isType(cardName, 'sorcery') !== true;
     const dest = resolvesTo || (isPermanent ? 'battlefield' : from === 'graveyard' ? 'exile' : 'graveyard');
     const extra = this.place('human', dest === 'countered' ? 'graveyard' : dest, c);
-    if (from === 'hand' && typeof h.handCount === 'number') h.handCount = Math.max(0, h.handCount - 1);
+    if (from === 'hand') this.leftHand(cardName);
     const t = targets ? ` targeting ${targets}` : '';
     const msg = this.log('player', `cast ${cardName}${t}${dest === 'countered' ? ' — it was countered' : ''}${note ? ` (${note})` : ''}; ${paid}`);
     return [`${msg}.`, `→ ${dest}${dest === 'battlefield' ? ` as ${c.id}` : ''}.`, extra, notes.length ? `Note: ${notes.join('; ')}.` : ''].filter(Boolean).join(' ');
@@ -718,7 +1169,7 @@ export class Game {
   }
 
   // ---------- the player's (paper) side ----------
-  playerPermanent({ action, name, id, to = 'graveyard', tapped, note, count = 1, token = false }) {
+  playerPermanent({ action, name, id, to = 'graveyard', tapped, note, count = 1, token = false, from }) {
     const h = this.s.human;
     if (action === 'add') {
       if (!name) throw new Error('name is required to add a permanent.');
@@ -732,13 +1183,18 @@ export class Game {
         return this.log('player', `cast commander ${c.name} as ${c.id}${paid ? ` (paid ${paid} tax)` : ''}`);
       }
       const ids = [];
-      for (let i = 0; i < Math.max(1, Math.min(count, 50)); i++) {
+      const n = Math.max(1, Math.min(count, 50));
+      for (let i = 0; i < n; i++) {
         const c = this.mk(name, 'p', token ? { token: true } : {});
         this.place('human', 'battlefield', c, { tapped });
         if (note) h.battlefield[h.battlefield.length - 1].note = note;
         ids.push(c.id);
       }
-      return this.log('player', `${name}${count > 1 ? ` ×${count}` : ''} entered the battlefield (${ids.join(', ')})`);
+      // A land they played came from their hand; anything else, only if they say so.
+      const fromHand = from ? from === 'hand' : !token && this.isLand({ name });
+      if (fromHand) this.leftHand(name, n);
+      const msg = this.log('player', `${name}${n > 1 ? ` ×${n}` : ''} entered the battlefield (${ids.join(', ')})${fromHand ? ' from their hand' : ''}`);
+      return fromHand ? `${msg}. ${h.handCount ?? '?'} cards left in their hand.` : msg;
     }
     const ref = id || name;
     if (action === 'remove') {
@@ -756,13 +1212,22 @@ export class Game {
     throw new Error('action must be add, remove, or update.');
   }
 
-  playerInfo({ hand_count, graveyard_add, exile_add, note }) {
+  playerInfo({ hand_count, drew, discarded, graveyard_add, exile_add, note }) {
     const h = this.s.human;
     const out = [];
+    if (drew) {
+      this.joinedHand(null, Math.trunc(drew));
+      out.push(`drew ${drew}`);
+    }
+    for (const n of discarded || []) {
+      this.place('human', 'graveyard', this.mk(n, 'p'));
+      this.leftHand(n);
+    }
+    if (discarded?.length) out.push(`discarded ${discarded.join(', ')}`);
     if (hand_count !== undefined) {
       h.handCount = hand_count;
       out.push(`hand size ${hand_count}`);
-    }
+    } else if (drew || discarded?.length) out.push(`${h.handCount} cards in hand now`);
     for (const n of graveyard_add || []) this.place('human', 'graveyard', this.mk(n, 'p'));
     if (graveyard_add?.length) out.push(`graveyard + ${graveyard_add.join(', ')}`);
     for (const n of exile_add || []) this.place('human', 'exile', this.mk(n, 'p'));
@@ -777,9 +1242,31 @@ export class Game {
   // The player's hand, shown only to the private coach (never to the
   // opponent agent: it isn't in agentSnapshot or the opponent's messages).
   setPrivateHand(names) {
-    this.s.human.privateHand = names.map((n) => String(n).trim()).filter(Boolean).slice(0, 30);
-    if (this.s.human.privateHand.length) this.s.human.handCount = this.s.human.privateHand.length;
-    return this.s.human.privateHand;
+    const h = this.s.human;
+    h.privateHand = names.map((n) => String(n).trim()).filter(Boolean).slice(0, 30);
+    // They may list only some of their cards, so the list can raise the count
+    // but never lower it: draws, plays and discards keep the count.
+    if (typeof h.handCount === 'number') h.handCount = Math.max(h.handCount, h.privateHand.length);
+    return h.privateHand;
+  }
+
+  // The player's hand is a count, plus the names they listed for the coach.
+  // A card left it: one fewer, and off their list if it's there.
+  leftHand(name, n = 1) {
+    const h = this.s.human;
+    if (typeof h.handCount === 'number') h.handCount = Math.max(0, h.handCount - n);
+    for (let k = 0; k < n; k++) {
+      const i = (h.privateHand || []).findIndex((x) => nameKey(x) === nameKey(name));
+      if (i >= 0) h.privateHand.splice(i, 1);
+    }
+  }
+
+  // A card joined it: drawn (name unknown) or returned (added to their list,
+  // if they keep one).
+  joinedHand(name, n = 1) {
+    const h = this.s.human;
+    if (typeof h.handCount === 'number') h.handCount += n;
+    if (name && h.privateHand?.length) for (let k = 0; k < n; k++) h.privateHand.push(name);
   }
 
   // The table from the player's side: their hand, both boards, and only
@@ -799,13 +1286,13 @@ export class Game {
     const recent = s.log.slice(-14).map((l) => `  R${roundOf(l.turn)} ${l.who === 'agent' ? 'opponent' : l.who}: ${l.text}`).join('\n') || '  (nothing yet)';
     return [
       `Round ${roundOf(s.turn)} — ${whose}`,
-      `${s.playerName.toUpperCase()} (the player you're coaching): life ${h.life} | commander tax: ${tax('human')}`,
+      `${s.playerName.toUpperCase()} (the player you're coaching): life ${h.life}${h.poison ? ` | poison ${h.poison}/10` : ''} | commander tax: ${tax('human')}`,
       `  Hand (private, shown only to you):\n${hand}`,
       this.zoneBlock('Command zone', h.command),
       this.zoneBlock('Battlefield', h.battlefield, { sick: true }),
       this.manaLine('human'),
       this.zoneBlock('Graveyard', h.graveyard, { namesOnly: true }),
-      `OPPONENT (${a.deckName}): life ${a.life} | hand ${a.hand.length} cards (hidden) | library ${a.library.length} | commander tax: ${tax('agent')}`,
+      `OPPONENT (${a.deckName}): life ${a.life}${a.poison ? ` | poison ${a.poison}/10` : ''} | hand ${a.hand.length} cards (hidden) | library ${a.library.length} | commander tax: ${tax('agent')}`,
       this.zoneBlock('Command zone', a.command),
       this.zoneBlock('Battlefield', a.battlefield, { sick: true }),
       this.manaLine('agent'),
@@ -859,9 +1346,16 @@ export class Game {
     if (card.tapped) flags.push('tapped');
     if (sick && this.isSick(card)) flags.push('summoning sick');
     if (card.token) flags.push(`token${card.tokenText ? `: ${card.tokenText}` : ''}`);
-    if (card.counters) {
-      const pt = card.counters['+1/+1'] || card.counters['-1/-1'] ? this.currentPT(card) : null;
-      flags.push(`counters: ${countersText(card.counters)}${pt ? `, now ${pt}` : ''}`);
+    if (card.counters) flags.push(`counters: ${countersText(card.counters)}`);
+    const on = this.attachmentsOf(card);
+    if (on.length) flags.push(on.map((a) => `${this.attachKind(a) === 'aura' ? 'enchanted by' : 'equipped with'} ${a.id} ${a.name}`).join(', '));
+    const size = this.sizeBreakdown(card);
+    if (size && size.size !== size.printed) flags.push(`now ${size.size} (printed ${size.printed}; ${size.parts.join(', ')})`);
+    const granted = [...new Set([...this.attachmentBonus(card).keywords, ...this.staticBonus(card).keywords])];
+    if (granted.length) flags.push(`has ${granted.join(', ')}`);
+    if (card.attachedTo) {
+      const host = this.byId(card.attachedTo)?.card;
+      if (host) flags.push(`attached to ${host.id} ${host.name}`);
     }
     if (card.note) flags.push(card.note);
     if (flags.length) bits.push(`(${flags.join('; ')})`);
@@ -886,22 +1380,22 @@ export class Game {
         .map(([n, k]) => `${n} cast ${k}× (next costs +${2 * k})`)
         .join('; ') || 'none cast yet';
     const cmdDmg = (side) =>
-      Object.entries(s[side].commanderDamageTaken)
-        .map(([n, k]) => `${n}: ${k}`)
+      Object.entries(this.commanderDamageTally(side))
+        .map(([n, k]) => `${n} ${k}/21`)
         .join(', ') || 'none';
     const whose = s.active === 'agent' ? 'YOUR turn' : s.active === 'human' ? `${s.playerName}'s turn` : 'pre-game';
     const who = (w) => (w === 'agent' ? 'you' : w === 'player' ? s.playerName : w);
     const recent = s.log.slice(-14).map((l) => `  R${roundOf(l.turn)} ${who(l.who)}: ${l.text}`).join('\n') || '  (nothing yet)';
     return [
       `Round ${roundOf(s.turn)} — ${whose}${s.active === 'agent' ? ` — land drop ${s.landPlayed ? 'USED' : 'available'}` : ''}${s.bottomOwed ? ` — you still owe ${s.bottomOwed} card(s) to the bottom (mulligan)` : ''}${s.over ? ` — GAME OVER (winner: ${s.winner === 'agent' ? 'you' : s.winner})` : ''}`,
-      `YOU (the Opponent, ${a.deckName}): life ${a.life} | hand ${a.hand.length} | library ${a.library.length} | commander tax: ${tax('agent')} | commander damage taken: ${cmdDmg('agent')}`,
+      `YOU (the Opponent, ${a.deckName}): life ${a.life}${a.poison ? ` | poison ${a.poison}/10` : ''} | hand ${a.hand.length} | library ${a.library.length} | commander tax: ${tax('agent')} | commander damage taken: ${cmdDmg('agent')}`,
       this.zoneBlock('Command zone', a.command),
       this.zoneBlock('Battlefield', a.battlefield, { sick: true }),
       this.manaLine('agent'),
       this.zoneBlock('Hand (hidden from the player)', a.hand),
       this.zoneBlock('Graveyard', a.graveyard, { namesOnly: true }),
       this.zoneBlock('Exile', a.exile, { namesOnly: true }),
-      `${s.playerName.toUpperCase()} (paper cards, as reported): life ${h.life} | hand ${h.handCount ?? '?'} | commander tax: ${tax('human')} | commander damage taken: ${cmdDmg('human')}`,
+      `${s.playerName.toUpperCase()} (paper cards, as reported): life ${h.life}${h.poison ? ` | poison ${h.poison}/10` : ''} | hand ${h.handCount ?? '?'} | commander tax: ${tax('human')} | commander damage taken: ${cmdDmg('human')}`,
       this.zoneBlock('Command zone', h.command),
       this.zoneBlock('Battlefield', h.battlefield, { sick: true }),
       this.manaLine('human'),
@@ -923,10 +1417,14 @@ export class Game {
       tapped: !!c.tapped,
       note: c.note,
       counters: c.counters,
-      pt: c.counters?.['+1/+1'] || c.counters?.['-1/-1'] ? this.currentPT(c) : null,
-      size: this.currentPT(c), // creatures: power/toughness right now
+      ...(() => {
+        const b = this.sizeBreakdown(c);
+        return { pt: b && b.size !== b.printed ? b.size : null, size: b?.size ?? null, printed: b?.printed ?? null, sizeFrom: b?.parts || [] };
+      })(), // pt: shown on the card when it isn't the printed size
       oracle: c.token ? c.tokenText || '' : this.cards?.oracle?.(c.name) || '', // for learning mode
-      keywords: c.token ? [] : this.cards?.keywords?.(c.name) || [],
+      keywords: [...new Set([...(c.token ? [] : this.cards?.keywords?.(c.name) || []), ...this.attachmentBonus(c).keywords, ...this.staticBonus(c).keywords])],
+      attachedTo: c.attachedTo ? (({ card }) => ({ id: card.id, name: card.name }))(this.byId(c.attachedTo) || { card: { id: c.attachedTo, name: '?' } }) : null,
+      attachments: this.attachmentsOf(c).map((a) => ({ id: a.id, name: a.name, kind: this.attachKind(a) || 'equipment' })),
       token: !!c.token,
       tokenText: c.tokenText,
       sick: this.isSick(c),
@@ -937,13 +1435,15 @@ export class Game {
     const side = (x, isAgent) => ({
       deckName: x.deckName,
       life: x.life,
+      poison: x.poison || 0,
       handCount: isAgent ? x.hand.length : x.handCount,
       libraryCount: isAgent ? x.library.length : undefined,
       battlefield: x.battlefield.map(pub),
       graveyard: x.graveyard.map(pub),
       exile: x.exile.map(pub),
       command: x.command.map((c) => ({ ...pub(c), tax: this.commanderTax(isAgent ? 'agent' : 'human', c.name) })),
-      commanderDamageTaken: x.commanderDamageTaken,
+      commanderDamageTaken: this.commanderDamageTally(isAgent ? 'agent' : 'human'),
+      commanders: this.commandersOf(isAgent ? 'agent' : 'human').map((c) => c.name),
       hand: isAgent && reveal ? x.hand.map(pub) : undefined,
       openMana: (() => {
         const pool = this.manaSources(isAgent ? 'agent' : 'human');

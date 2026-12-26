@@ -246,6 +246,24 @@ button.seal-btn { font: 700 18px/1 var(--display); letter-spacing: .06em; paddin
 .life.low::before { animation: alarm 1.2s ease-in-out infinite; }
 @keyframes alarm { 50% { background: rgba(120, 10, 40, .95); } }
 .counts { color: var(--muted); font-size: 14px; margin: 4px 0 6px; display: flex; flex-wrap: wrap; gap: 2px 14px; }
+/* Commander damage, under the life total. The bar takes the color of whoever's
+   commander dealt it: cyan for yours, plasma for the opponent's. */
+.cmd-dmg:empty { display: none; }
+.cmd-dmg { margin: 8px 0 2px; }
+.cmd-dmg-label { font: 600 12.5px var(--display); letter-spacing: .03em; color: var(--muted); margin-bottom: 3px; }
+.cmd-rows { display: flex; flex-direction: column; gap: 4px; }
+.cmd-row { display: grid; grid-template-columns: minmax(0, auto) 1fr auto; align-items: center; gap: 10px; font-size: 14px; }
+.cmd-name { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px; }
+.cmd-bar { height: 6px; border-radius: 3px; background: rgba(154, 168, 214, .16); overflow: hidden; }
+.cmd-bar > span { display: block; height: 100%; border-radius: 3px; }
+.from-you .cmd-bar > span { background: var(--cyan-2); }
+.from-opponent .cmd-bar > span { background: var(--plasma); }
+.from-poison { margin-top: 6px; }
+.from-poison .cmd-bar > span { background: var(--emerald); }
+.cmd-num { font: 600 14px var(--body); font-variant-numeric: tabular-nums; color: var(--text); min-width: 44px; text-align: right; }
+.cmd-row.close .cmd-num { color: #f3dc9c; }
+.cmd-row.lethal .cmd-num { color: var(--plasma-text); }
+.cmd-row.lethal .cmd-name { font-weight: 600; }
 .zone { margin-top: 10px; }
 .zone h4 { margin: 0 0 6px; font: 600 13px/1.2 var(--display); letter-spacing: .04em; color: #c3cdf5; display: flex; align-items: center; gap: 7px; }
 .zone h4 .n { font: 600 11.5px/1 var(--display); color: #03141c; background: var(--cyan); border-radius: 999px; padding: 3px 7px; }
@@ -261,6 +279,10 @@ button.seal-btn { font: 700 18px/1 var(--display); letter-spacing: .06em; paddin
 .agent-side .chip.cmd { border-color: var(--plasma); box-shadow: 0 0 10px rgba(255, 61, 139, .3); }
 .human-side .chip.cmd { border-color: var(--cyan); box-shadow: 0 0 10px rgba(95, 243, 255, .3); }
 .chip .note { display: block; font-size: 12px; color: #ffc46b; font-style: italic; }
+.chip .attach { display: block; font-size: 12px; color: #9ff7ff; }
+.hand-note:empty { display: none; }
+.hand-note { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+.chip .attach.on { color: var(--muted); }
 
 /* Counters: +1/+1 green, -1/-1 pink, loyalty brass, anything else cyan; the
    white box is the creature's current power/toughness. */
