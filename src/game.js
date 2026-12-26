@@ -128,8 +128,8 @@ export class Game {
   }
 
   indexOf(arr, ref) {
-    if (ref === undefined || ref === null || ref === '') return -1;
-    const r = String(ref).trim().toLowerCase();
+    const r = String(ref ?? '').trim().toLowerCase();
+    if (!r) return -1;
     let i = arr.findIndex((c) => c.id.toLowerCase() === r);
     if (i >= 0) return i;
     i = arr.findIndex((c) => c.name.toLowerCase() === r);
@@ -249,7 +249,15 @@ export class Game {
   }
 
   putOnBottom(refs = []) {
-    const moved = refs.map((r) => this.take('agent', 'hand', r));
+    // Resolve the entire selection before moving anything. A later bad ID
+    // must not strand an earlier card outside both the hand and library.
+    const remaining = [...this.s.agent.hand];
+    const moved = refs.map(ref => {
+      const index = this.indexOf(remaining, ref);
+      if (index < 0) throw new Error(`No available card "${ref}" in hand. It has: ${this.describeZone('agent', 'hand')}`);
+      return remaining.splice(index, 1)[0];
+    });
+    this.s.agent.hand = remaining;
     for (const c of moved) this.place('agent', 'library', c, { position: 'bottom' });
     this.s.bottomOwed = Math.max(0, this.s.bottomOwed - moved.length);
     this.log('agent', `put ${moved.length} card(s) on the bottom`);

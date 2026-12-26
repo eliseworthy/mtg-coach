@@ -52,15 +52,16 @@ export function parseDecklist(text = '', commanderOverride = '') {
     const line = rawLine.trim();
     if (!line || line.startsWith('//') || line.startsWith('#')) continue;
 
-    const cmdrLine = line.match(/^commander\s*:\s*(.+)$/i);
-    if (cmdrLine) {
-      commanders.push(cleanName(stripCount(cmdrLine[1])));
-      continue;
-    }
     const header = line.match(SECTION_RE);
     if (header) {
       section = sectionKind(header[1]);
       sawHeader = true;
+      continue;
+    }
+
+    const cmdrLine = line.match(/^commander\s*:\s*(.+)$/i);
+    if (cmdrLine) {
+      commanders.push(cleanName(stripCount(cmdrLine[1])));
       continue;
     }
 

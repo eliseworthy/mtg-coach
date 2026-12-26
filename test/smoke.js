@@ -27,17 +27,12 @@ const { Profile } = await import('../src/profile.js');
 const { buildBugReport } = await import('../src/bugs.js');
 const { buildDashboard } = await import('../src/dashboard.js');
 
-let passed = 0;
-const test = async (name, fn) => {
-  try {
-    await fn();
-    passed++;
-    console.log(`  ✓ ${name}`);
-  } catch (e) {
-    console.error(`  ✗ ${name}\n    ${e.stack}`);
-    process.exitCode = 1;
-  }
-};
+// Keep the dependency-free Node entry point alongside Vitest's coverage run.
+const runner = process.env.VITEST ? await import('vitest') : await import('node:test');
+const { test } = runner;
+const cleanup = () => fs.rmSync(tmp, { recursive: true, force: true });
+if (process.env.VITEST) runner.afterAll(cleanup);
+else process.once('exit', cleanup);
 
 console.log('deck parsing');
 
@@ -1573,7 +1568,7 @@ await test('tool calls run one at a time, in order', async () => {
 
 await test('nothing names Riker any more; old games fall back to the friendly personality', async () => {
   assert.deepEqual(Object.keys(PERSONALITIES).sort(), ['focused', 'friendly', 'weird_uncle']);
-  const files = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (['node_modules', 'data', '.git'].includes(e.name) ? [] : files(path.join(dir, e.name))) : [path.join(dir, e.name)]));
+  const files = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (['node_modules', 'data', '.git', 'coverage', 'dist', '.wrangler'].includes(e.name) ? [] : files(path.join(dir, e.name))) : [path.join(dir, e.name)]));
   for (const f of files(ROOT).filter((f) => /\.(js|md|json)$/.test(f) && !f.endsWith('smoke.js'))) {
     assert.ok(!/riker|imzadi|deanna|troi/i.test(fs.readFileSync(f, 'utf8')), path.relative(ROOT, f));
   }
@@ -2204,7 +2199,3 @@ await test('Google sign-in: players are separate, limits apply, admins see spend
     srv.child.kill();
   }
 });
-
-
-console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);
-fs.rmSync(tmp, { recursive: true, force: true });

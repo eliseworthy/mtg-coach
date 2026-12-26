@@ -43,17 +43,18 @@ export async function askCoach({ game, profile, llm, rules }, question, { rulesQ
     if (m.role === 'user') for (const b of m.content) if (b.type === 'text') b.text = b.text.replace(REF, '');
   }
   const ref = await rulesFor(rules, rulesQuery?.trim());
-  s.coachMessages.push({
+  // Only commit a complete question/answer pair after the provider succeeds.
+  const questionMessage = {
     role: 'user',
     content: [{ type: 'text', text: `${q}${ref}\n\n<game_state>\n${game.coachSnapshot()}\n</game_state>` }],
-  });
+  };
   const t0 = Date.now();
   const resp = await llm.create({
     model: MODEL(),
     max_tokens: MAX_TOKENS,
     output_config: { effort: EFFORT() },
     system: coachSystem(s, profile),
-    messages: prepareMessages(recent(s.coachMessages)),
+    messages: prepareMessages(recent([...s.coachMessages, questionMessage])),
   });
   const text = (resp.content || [])
     .filter((b) => b.type === 'text')
@@ -64,13 +65,11 @@ export async function askCoach({ game, profile, llm, rules }, question, { rulesQ
   const u = resp.usage || {};
   console.log(`[coach] ${((Date.now() - t0) / 1000).toFixed(1)}s · stop: ${resp.stop_reason} · out ${u.output_tokens ?? '?'} tokens · blocks: ${(resp.content || []).map((b) => b.type).join(',')}`);
   if (!text) {
-    // Don't keep an empty turn in the coach's history.
-    s.coachMessages.pop();
     const why = resp.stop_reason === 'max_tokens' ? `it ran out of room while thinking (max_tokens ${MAX_TOKENS}; set COACH_MAX_TOKENS higher in .env)` : `the model stopped with "${resp.stop_reason}"`;
     s.transcript.push({ role: 'system', text: `The coach came back empty: ${why}. Try again.`, ts: Date.now() });
     return '';
   }
-  s.coachMessages.push({ role: 'assistant', content: [{ type: 'text', text }] });
+  s.coachMessages.push(questionMessage, { role: 'assistant', content: [{ type: 'text', text }] });
   if (s.coachMessages.length > 40) s.coachMessages.splice(0, s.coachMessages.length - 40);
   s.transcript.push({ role: 'coach', private: true, text, ts: Date.now() });
   return text;

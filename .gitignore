@@ -7,3 +7,5 @@ data/*
 .wrangler/
 !.dev.vars.example
 import.sql
+dist/
+coverage/

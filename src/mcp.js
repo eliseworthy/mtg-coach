@@ -10,12 +10,16 @@
 // friends); an `initialize` request gets the older handshake (2025-11-25 and
 // earlier). Claude apps of either age can connect.
 
-// stdout carries protocol messages only: anything else logged goes to stderr.
-console.log = console.error;
-console.info = console.error;
+import { isMain } from './cli.js';
+import { readJSON, ROOT, loadEnv, dataDir } from './store.js';
 
-const { readJSON, ROOT, loadEnv, dataDir } = await import('./store.js');
-loadEnv(); // PINECONE_API_KEY, DATA_DIR… from .env, if present
+const cli = isMain(import.meta.url);
+if (cli) {
+  // stdout belongs to the protocol only when running the stdio transport.
+  console.log = console.error;
+  console.info = console.error;
+  loadEnv();
+}
 const { Table } = await import('./table.js');
 
 const pkg = readJSON(`${ROOT}/package.json`, {});
@@ -188,8 +192,4 @@ export function serveStdio({ input = process.stdin, output = process.stdout, ser
   return server;
 }
 
-// Run as a program (not when a test imports this file).
-const { fileURLToPath } = await import('node:url');
-const { realpathSync } = await import('node:fs');
-const self = fileURLToPath(import.meta.url);
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(self)) serveStdio();
+if (cli) serveStdio();

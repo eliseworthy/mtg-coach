@@ -205,8 +205,19 @@ Put a free [Pinecone](https://app.pinecone.io) key in `.env` as `PINECONE_API_KE
 
 ## Developing
 
-- `npm test` runs the offline tests: no network, no Claude (a scripted mock model plays instead). They cover the engine, the agent, voice, both storage layers (the D1 one against Node's built-in SQLite), the web app under Node with and without sign-in, and an MCP session.
-- `npm run test:worker` runs the Cloudflare version in Cloudflare's own runtime, locally (local D1, R2 and Durable Objects), and plays a game through it.
+Use Node 22.19+ or Node 24 LTS for development and run `npm ci` to install the locked tools. The Node app and MCP server still run directly from source.
+
+| Command | What it does |
+| --- | --- |
+| `npm run build` | Vite bundles the game, admin dashboard and privacy page into `dist/` with their assets. |
+| `npm run test:unit` | Run focused Vitest cases with local fixtures, mocked providers and jsdom for browser behavior. |
+| `npm run test:smoke` | Run the existing offline suite, including local HTTP, SQLite and MCP stdio checks. |
+| `npm test` | Run both Vitest suites. |
+| `npm run coverage` | Run both suites and write the V8 report to `coverage/index.html`. Child processes and the separate Worker run are outside this report. |
+| `npm run test:worker` | Play through the local Cloudflare runtime using Wrangler, D1, R2 and Durable Objects. |
+
+The build is optional. Both the local server and Wrangler continue to serve `public/`. A static host for `dist/` still needs the API and authentication routes. To run the smoke tests without installing development dependencies, use `node test/smoke.js`.
+
 - `MOCK_LLM=1 npm start` runs the web app under Node without spending tokens. `npm run dev` runs the Cloudflare version locally; put its settings in `.dev.vars` (see `.dev.vars.example`).
 - `npm run mcp` runs the MCP server on stdio, the way Claude starts it.
 - `npm run check-llm` and `npm run check-voice` make one real call each.
@@ -239,7 +250,7 @@ src/deck.js          decklist parser
 src/cards.js         Scryfall lookup + cache
 src/rules.js         Comprehensive Rules search
 src/profile.js       the coach's long-term memory of a player
-public/              the table, sign-in screen, profile, bug reports and the admin dashboard (no build step)
+public/              the table, sign-in screen, profile, bug reports and the admin dashboard (optional Vite build)
 scripts/             export-d1 (data/ → D1), rules download and Pinecone loading, checks
 ```
 

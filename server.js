@@ -5,6 +5,7 @@
 // Without Google sign-in set up it plays for one local player, from this
 // computer only.
 import http from 'node:http';
+import { isMain } from './src/cli.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -129,7 +130,7 @@ function serveStatic(res, pathname) {
   res.end(fs.readFileSync(file));
 }
 
-const server = http.createServer(async (req, res) => {
+export async function handleRequest(req, res) {
   const pathname = new URL(req.url, 'http://localhost').pathname;
   try {
     if (pathname.startsWith('/api/') || pathname.startsWith('/auth/')) return await sendResponse(res, await app.fetch(toRequest(req)));
@@ -145,18 +146,20 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ error: e.message }));
     }
   }
-});
-
-server.listen(PORT, () => {
-  console.log(`Betta listening on :${PORT} — LLM: ${sharedLLM?.mode || 'mock'}, ${auth.enabled ? 'Google sign-in on' : 'local play only'}, rules ${rules.loaded ? 'loaded' : 'not loaded'}, ${Object.keys(cards.cards).length} cards cached`);
-});
-
-// Save the spending ledger on the way out.
-for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => {
-    store.saveUsage();
-    process.exit(0);
-  });
 }
 
-export { server };
+export const server = http.createServer(handleRequest);
+
+if (isMain(import.meta.url)) {
+  server.listen(PORT, () => {
+    console.log(`Betta listening on :${PORT} — LLM: ${sharedLLM?.mode || 'mock'}, ${auth.enabled ? 'Google sign-in on' : 'local play only'}, rules ${rules.loaded ? 'loaded' : 'not loaded'}, ${Object.keys(cards.cards).length} cards cached`);
+  });
+
+  // Save the spending ledger on the way out.
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => {
+      store.saveUsage();
+      process.exit(0);
+    });
+  }
+}

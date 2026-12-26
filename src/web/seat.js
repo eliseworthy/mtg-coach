@@ -109,8 +109,7 @@ export class Seat {
     const g = this.game;
     this.busy = true;
     this.progressFrom = g.s.log.length;
-    await this.save(g);
-    await this.schedule(async () => {
+    const run = async () => {
       try {
         await task(g);
       } catch (e) {
@@ -121,7 +120,16 @@ export class Seat {
         await this.save(g).catch((e) => console.error('[seat] save failed:', e.message));
         await this.profile.flush();
       }
-    }, { gameId: g.s.id });
+    };
+
+    try {
+      await this.save(g);
+      await this.schedule(run, { gameId: g.s.id });
+    } catch (e) {
+      // No background task will run its finally block if setup failed.
+      this.busy = false;
+      throw e;
+    }
   }
 
   startRun(text) {

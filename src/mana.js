@@ -40,7 +40,8 @@ export function costText({ generic = 0, x = 0, pips = [] }) {
   return s || '{0}';
 }
 
-export const manaValue = (cost) => cost.generic + cost.pips.length;
+// Hybrid symbols contribute their largest alternative, regardless of payment.
+export const manaValue = (cost) => cost.pips.reduce((sum, pip) => sum + (pip.twobrid || 1), cost.generic);
 
 // ---------- what a permanent can tap for ----------
 

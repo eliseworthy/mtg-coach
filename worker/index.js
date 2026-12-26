@@ -131,9 +131,16 @@ export class SeatDO extends DurableObject {
   // which may take up to 15 minutes. What's running is noted in storage, so a
   // turn cut off by a restart can be reported instead of silently lost.
   async schedule(task, user, info) {
+    const { storage } = this.ctx;
+    await storage.put('running', { user, ...info, since: Date.now() });
     this.task = task;
-    await this.ctx.storage.put('running', { user, ...info, since: Date.now() });
-    await this.ctx.storage.setAlarm(Date.now());
+    try {
+      await storage.setAlarm(Date.now());
+    } catch (e) {
+      this.task = null;
+      await storage.delete('running');
+      throw e;
+    }
   }
 
   async alarm() {

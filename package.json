@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node server.js",
     "mcp": "node src/mcp.js",
-    "test": "node test/smoke.js",
+    "test": "vitest run",
     "check-llm": "node scripts/check-llm.js",
     "check-voice": "node scripts/check-voice.js",
     "fetch-rules": "node scripts/fetch-rules.js",
@@ -16,7 +16,11 @@
     "dev": "wrangler dev --infer-origin-from-routes false",
     "deploy": "wrangler deploy",
     "db:migrate": "wrangler d1 migrations apply mtg-coach --remote",
-    "test:worker": "node test/worker.js"
+    "test:worker": "node test/worker.js",
+    "build": "vite build",
+    "test:unit": "vitest run --exclude test/smoke.js",
+    "test:smoke": "vitest run test/smoke.js",
+    "coverage": "vitest run --coverage"
   },
   "engines": {
     "node": ">=18"
@@ -26,6 +30,10 @@
     "mtg-coach": "src/mcp.js"
   },
   "devDependencies": {
+    "@vitest/coverage-v8": "^4.1.12",
+    "jsdom": "^26.1.0",
+    "vite": "^8.4.6",
+    "vitest": "^4.1.12",
     "wrangler": "^4.176.0"
   }
 }

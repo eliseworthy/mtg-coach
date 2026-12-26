@@ -169,7 +169,7 @@ export function combatTags(card = {}) {
   const short = full.split(',')[0];
   const aboutItself = (t) => {
     const low = t.toLowerCase();
-    return low.startsWith('this creature') || (full && low.startsWith(full)) || (short && low.startsWith(`${short} `));
+    return ['this creature', full, short].some(name => name && low.startsWith(`${name} `));
   };
   for (const a of always) {
     if (!aboutItself(a.text)) continue;
