@@ -134,7 +134,7 @@ function chip(c, { cmd = false, tags = false } = {}) {
   const tax = cmd && c.tax ? ` <small>(+${c.tax})</small>` : '';
   const combat = tags && learning ? combatTags(c) : [];
   const tagLine = combat.length ? `<span class="tags">${combat.map(esc).join(' · ')}</span>` : '';
-  return `<span class="${cls}" data-id="${esc(c.id)}" title="${esc(title)}">${esc(c.name)}${tax}${counterBadges(c)}${tagLine}${attachLine}${c.note ? `<span class="note">${esc(c.note)}</span>` : ''}</span>`;
+  return `<button type="button" class="${cls}" data-id="${esc(c.id)}" title="${esc(title)}">${esc(c.name)}${tax}${counterBadges(c)}${tagLine}${attachLine}${c.note ? `<span class="note">${esc(c.note)}</span>` : ''}</button>`;
 }
 
 function zone(label, cards, opts) {
@@ -169,9 +169,15 @@ function render(v) {
   const whose = v.over
     ? v.winner === 'player' ? `${esc(v.playerName)} wins` : v.winner === 'agent' ? `${esc(opp)} wins` : 'A draw'
     : v.active === 'agent' ? `${esc(opp)}’s turn` : v.active === 'human' ? 'Your turn' : 'Mulligans';
-  $('#turnInfo').innerHTML = `<span class="turn-num" title="Round ${v.round || 0}: each player takes a turn">${v.round || '–'}</span><span class="turn-who${v.active === 'human' && !v.over ? ' yours' : ''}">${whose}</span>`;
+  $('#turnInfo').innerHTML = `<button type="button" class="jump-card" data-jump="#viewer">Card</button><span class="turn-who${v.active === 'human' && !v.over ? ' yours' : ''}">${whose}</span>`;
   $('#agentName').textContent = opp;
+  $('#opponentScoreName').textContent = OPPONENT_NAMES[v.persona] || 'Betta';
+  $('#playerScoreName').textContent = v.playerName || 'You';
+  $('#roundLabel').textContent = v.over ? 'Final' : v.round ? 'Round ' + v.round : 'Mulligans';
 
+  const status = document.createElement('small');
+  status.textContent = $('.turn-who').textContent;
+  $('#roundLabel').append(status);
   const a = v.agent;
   const h = v.human;
   $('#agentDeckName').textContent = a.deckName || '';
@@ -371,9 +377,7 @@ function boardCards(v) {
 function renderViewer() {
   const v = view;
   const spot = v.spotlight;
-  let fresh = false;
   if (spot && spot.seq !== lastSeq) {
-    fresh = lastSeq !== null || !pinnedId;
     lastSeq = spot.seq;
     pinnedId = null; // a new play always takes over the viewer
   }
@@ -392,6 +396,7 @@ function renderViewer() {
   }
 
   $('#viewer').classList.remove('hidden');
+  $('#viewerMode').textContent = pinnedId ? 'Card focus' : 'Latest play';
   for (const el of $$('.chip.viewing, .spell.viewing')) el.classList.remove('viewing');
   if (!card) {
     $('#viewerCounters').innerHTML = '';
@@ -419,15 +424,6 @@ function renderViewer() {
     img.alt = card.name;
     img.classList.remove('hidden');
     text.classList.add('hidden');
-    if (fresh) {
-      img.classList.remove('new');
-      void img.offsetWidth; // restart the animation
-      img.classList.add('new');
-      const fig = $('#viewer');
-      fig.classList.remove('flare');
-      void fig.offsetWidth;
-      fig.classList.add('flare');
-    }
   } else {
     img.classList.add('hidden');
     text.classList.remove('hidden');
@@ -511,12 +507,40 @@ if (matchMedia('(hover: hover)').matches) {
   addEventListener('resize', hideZoom);
 }
 
+const detail = $('#cardDetail');
+$('.inspect-card').addEventListener('click', () => {
+  hideZoom();
+  const img = $('#viewerImg');
+  const enlarged = detail.querySelector('img');
+  enlarged.src = img.src;
+  enlarged.alt = img.alt;
+  detail.showModal();
+});
+detail.addEventListener('click', e => {
+  if (e.target === detail || e.target.tagName === 'IMG') detail.close();
+});
+
+// Keep the composer in place when navigating the independently scrolling board.
+function jumpToBoard(target) {
+  const board = $('.board-col');
+  const panel = $(target);
+  if (target === '#viewer' && matchMedia('(min-width: 1160px)').matches) return;
+  board.scrollTop += panel.getBoundingClientRect().top - board.getBoundingClientRect().top - 8;
+}
+for (const container of [$('.scoreboard'), $('#turnInfo')]) {
+  container.addEventListener('click', e => {
+    const button = e.target.closest('[data-jump]');
+    if (button) jumpToBoard(button.dataset.jump);
+  });
+}
+
 $('.board-col').addEventListener('click', (e) => {
   const chipEl = e.target.closest('.chip[data-id], .spell[data-spell]');
   if (!chipEl || !view) return;
   pinnedId = chipEl.dataset.id || chipEl.dataset.spell;
   renderViewer();
-  if (window.matchMedia('(max-width: 860px)').matches) $('#viewer').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  jumpToBoard('#viewer');
+  $('#viewer').scrollTop = 0;
 });
 $('#viewerBack').addEventListener('click', () => {
   pinnedId = null;
