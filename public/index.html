@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Betta</title>
-  <meta name="description" content="Practice Commander against an opponent that plays one of your decks back, coaches you, and remembers how you play.">
+  <title>Betta: goldfishing practice that fights back</title>
+  <meta name="description" content="Goldfishing practice that fights back. Paste in any Commander decklist and Betta plays it against your paper deck, coaches you as you go, and remembers how you play.">
   <link rel="preload" href="/fonts/oxanium-600.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/exo2-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
@@ -30,8 +30,8 @@
     <div class="signin-card">
       <img class="signin-logo" src="/betta.svg" alt="" width="176" height="176">
       <h1>Betta</h1>
-      <p class="name-note">Goldfishing, but betta.</p>
-      <p class="lede">Goldfishing is playing your deck against nobody. Betta plays one of your Commander decks back at you while you play yours in paper: it attacks, blocks, holds up answers, coaches you as you go, and remembers how you play.</p>
+      <p class="tagline">Goldfishing practice that fights back.</p>
+      <p class="lede">Goldfishing is playing your deck against nobody to see how it runs. Betta sits across the table instead. Paste in any Commander deck for it to play: one of yours, a friend's, or the list you keep losing to. Then play your own deck in paper. It attacks, blocks, holds up answers, coaches you as you go, and remembers how you play.</p>
       <div id="signinAction">
         <a class="google-btn" href="/auth/google">Sign in with Google</a>
         <p class="fine">Free to play, a few games a day.</p>
@@ -47,7 +47,7 @@
   <section id="setup" class="setup hidden">
     <div class="setup-card">
       <h1>Sit down for a game</h1>
-      <p class="lede">Hand your opponent one of your Commander decks, shuffle up another in paper, and play. It keeps track of its own cards, follows yours as you call them out, and coaches you as you go.</p>
+      <p class="lede">Give your opponent any Commander deck: one of yours, a friend's, or a list you found online. Shuffle up your own deck in paper and play. It keeps track of its own cards, follows yours as you call them out, and coaches you as you go.</p>
 
       <form id="setupForm">
         <label class="field name-field">
@@ -57,9 +57,9 @@
 
         <div class="decks">
           <fieldset class="deck opp">
-            <legend>Your opponent plays</legend>
+            <legend>Your opponent plays <small>(any deck you like)</small></legend>
             <select class="saved" data-target="agentDeck"><option value="">Saved decks…</option></select>
-            <textarea name="agentDeck" rows="9" placeholder="Paste a decklist (Moxfield: Export, then Copy plain text)&#10;&#10;Commander&#10;1 Atraxa, Praetors' Voice&#10;&#10;Deck&#10;1 Sol Ring&#10;1 Command Tower&#10;…"></textarea>
+            <textarea name="agentDeck" rows="9" placeholder="Paste any decklist: yours, a friend's, or one you found online (Moxfield: Export, then Copy plain text)&#10;&#10;Commander&#10;1 Atraxa, Praetors' Voice&#10;&#10;Deck&#10;1 Sol Ring&#10;1 Command Tower&#10;…"></textarea>
             <input name="agentCommander" placeholder="Commander name (Moxfield's plain-text export doesn't mark it)">
             <div class="deck-check" data-for="agentDeck"></div>
           </fieldset>

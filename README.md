@@ -1,8 +1,8 @@
 # Betta
 
-*Goldfishing, but betta.*
+*Goldfishing practice that fights back.*
 
-**A Magic: The Gathering sparring partner. It plays one of your real Commander decks against you while you play yours in paper, talks across the table, coaches you as you go, and remembers how you play from one game to the next.**
+**Goldfishing is playing your Commander deck against nobody to see how it runs. Betta sits across the table instead: paste in any decklist (yours, a friend's, or one you found online) and it plays that deck against yours in paper, talks across the table, coaches you as you go, and remembers how you play from one game to the next.**
 
 Your opponent shuffles, draws, keeps its hand hidden, pays its mana, attacks and asks how you block. You call out your plays, by typing or out loud. A coach flags your mistakes, answers "what should I do here?", and can see your hand when you share it; your opponent never can. When a game ends, the coach writes notes on your habits ("taps out on your own turn while holding instants") and uses them in the next game.
 
