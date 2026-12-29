@@ -413,7 +413,7 @@ await test('combat damage: one call per combat, commander damage counted on its 
   out = await run('combat_damage', { to: 'you', hits: [{ source: 'Talrand', amount: 3 }] });
   assert.match(out, /Opponent lost 3 life.*Commander damage from Talrand, Sky Summoner: 3\/21/);
   g.s.human.battlefield.push(g.s.human.command.shift());
-  out = await run('combat_damage', { to: 'you', hits: [{ source: 'Talrand, Sky Summoner', amount: 4 }] });
+  out = await run('combat_damage', { to: 'you', combat: 2, hits: [{ source: 'Talrand, Sky Summoner', amount: 4 }] });
   assert.match(out, /Talrand, Sky Summoner: 7\/21/);
 
   // Old spellings from earlier games are added together under the real name.
@@ -422,7 +422,7 @@ await test('combat damage: one call per combat, commander damage counted on its 
   assert.deepEqual([g.publicView().human.commanders, g.publicView().agent.commanders], [['Talrand, Sky Summoner'], ['Omnath, Locus of Mana']]);
 
   // 21 from one commander ends it.
-  out = await run('combat_damage', { to: 'player', hits: [{ source: omnath.id, amount: 7 }] });
+  out = await run('combat_damage', { to: 'player', combat: 2, hits: [{ source: omnath.id, amount: 7 }] });
   assert.match(out, /Omnath, Locus of Mana has dealt Cooper 21 commander damage: that's lethal, Cooper loses\. Call end_game\./);
   assert.deepEqual(g.s.human.commanderDamageTaken, { 'Omnath, Locus of Mana': 21 });
 });

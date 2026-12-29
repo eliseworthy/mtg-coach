@@ -901,7 +901,8 @@ export class Game {
   }
 
   lookAtTop(count = 1) {
-    const top = this.s.agent.library.slice(0, Math.max(1, Math.min(count, 20)));
+    if (!Number.isSafeInteger(count) || count < 0) throw new Error('Use a nonnegative whole number.');
+    const top = this.s.agent.library.slice(0, Math.min(count, 20));
     this.s.inspected = top.map(c => c.id);
     return `Top ${top.length} (first = top): ${top.map((c) => `${c.id} ${c.name}${this.cards?.text(c.name) ? ` [${this.cards.text(c.name, 120)}]` : ''}`).join(' | ')}. Use arrange_top to keep, bottom, bin, or take them.`;
   }
@@ -1077,7 +1078,13 @@ export class Game {
 
   // Combat damage to a player: each attacker that got through and what it
   // dealt. Commanders among them count toward commander damage on their own.
-  combatDamage(to, hits = []) {
+  combatDamage(to, hits = [], {step = 'regular', combat = 1} = {}) {
+    if (!['first', 'regular'].includes(step) || !Number.isSafeInteger(combat) || combat < 1)
+      throw new Error('Specify first or regular damage and a positive combat number.');
+    // Persist completed hits for this turn so a retry after reload is harmless.
+    const previous = this.s.damageLedger;
+    const recorded = new Map(previous?.turn === this.s.turn ? previous.hits : []);
+    const repeated = [];
     const side = this.side(to);
     const from = side === 'agent' ? 'human' : 'agent';
     if (!Array.isArray(hits) || !hits.length) throw new Error('List each attacker that dealt damage and how much.');
@@ -1088,12 +1095,14 @@ export class Game {
     let gained = 0;
     let poisonTotal = 0;
     for (const h of hits) {
-      const n = Math.trunc(Number(h?.amount));
-      if (!Number.isFinite(n) || n < 0) throw new Error(`Damage from ${h?.source || 'an attacker'} has to be a whole number, 0 or more.`);
+      const n = h?.amount;
+      if (!Number.isSafeInteger(n) || n < 0) throw new Error(`Damage from ${h?.source || 'an attacker'} has to be a whole number, 0 or more.`);
       const arr = this.s[from].battlefield;
       const i = this.indexOf(arr, h?.source);
       const card = i >= 0 ? arr[i] : null;
       if (!card && from === 'agent') throw new Error(`"${h?.source}" isn't on your battlefield.`);
+      if (card && card.id !== h.source && arr.some(c => c.id !== card.id && c.name === card.name))
+        throw new Error('Multiple attackers named ' + card.name + '. Use their distinct permanent IDs.');
       const name = card?.name || String(h?.source ?? '').trim();
       if (!name) throw new Error('Each hit needs a source: the creature that dealt the damage.');
       // The player's creatures may not all be recorded, so a name alone can
@@ -1102,6 +1111,14 @@ export class Game {
       if (card?.commander || (card && h.commander)) commander = card.name;
       else if (!card) commander = this.findCommander(from, name)?.name || (h.commander ? name : null);
       if (!n) continue;
+      const identity = card?.id || this.findCommander(from, name)?.id || nameKey(name);
+      const key = JSON.stringify([side, combat, step, identity]);
+      if (recorded.has(key)) {
+        if (recorded.get(key) !== n) throw new Error('Conflicting damage for ' + name + ' in this step. Check the amount and use distinct permanent IDs.');
+        repeated.push(name);
+        continue;
+      }
+      recorded.set(key, n);
       // Infect damage to a player is poison counters, not life; toxic adds poison too.
       const infect = this.hasInfect(card, name);
       if (card ? this.hasKeyword(card, 'lifelink') : /^lifelink\b/im.test(this.cards?.oracle(name) || '')) gained += n;
@@ -1116,8 +1133,10 @@ export class Game {
       // Infect damage from a commander is still commander damage.
       if (commander) fromCommanders.push([commander, n]);
     }
-    if (!total && !poisonTotal && !fromCommanders.length) return 'No combat damage was dealt.';
     const out = [];
+    if (repeated.length) out.push('Skipped already recorded damage for ' + repeated.join(', '));
+    if (!total && !poisonTotal && !fromCommanders.length) return out[0] || 'No combat damage was dealt.';
+    this.s.damageLedger = {turn: this.s.turn, hits: [...recorded]};
     if (gained) out.push(this.changeLife(from, gained, 'lifelink'));
     if (total) out.push(this.changeLife(to, -total, `combat damage: ${parts.join(', ')}`).replace(/\.$/, ''));
     if (poisonTotal) out.push(this.addPoison(to, poisonTotal, poison.join(', ')).replace(/\.$/, ''));

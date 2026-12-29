@@ -146,3 +146,37 @@ test('Scales applies once per positive event to creatures its controller control
   g.addCounters(own.id,'+1/+1',1);
   expect(own.counters['+1/+1']).toBe(5);
 });
+
+test('zero scry clears a prior inspection and reveals no cards',()=>{
+  const {g,a}=setup();
+  const id=a.library[0].id;
+  g.lookAtTop(2);
+  expect(g.lookAtTop(0)).not.toContain(id);
+  expect(()=>g.arrangeTop({hand:[id]})).toThrow();
+  expect(a.library[0].id).toBe(id);
+});
+
+test('duplicate hits and retries count once per step, including lifelink and poison',()=>{
+  const {g,put,h,a}=setup();
+  const c=put('Twinblade','Double strike, lifelink, toxic 1','Creature','agent');
+  const hit={source:c.id,amount:2};
+  g.combatDamage('player',[hit,{...hit,source:c.name}],{step:'first'});
+  expect([h.life,h.poison,a.life]).toEqual([38,1,42]);
+  const saved=new Game(JSON.parse(JSON.stringify(g.s)),g.cards);
+  saved.combatDamage('player',[hit],{step:'first'});
+  expect(saved.s.human.life).toBe(38);
+  saved.combatDamage('player',[hit]);
+  saved.combatDamage('player',[hit],{combat:2});
+  expect([saved.s.human.life,saved.s.human.poison,saved.s.agent.life]).toEqual([34,3,46]);
+});
+
+test('different tokens with the same name count independently and conflicting hits are atomic',()=>{
+  const {g,h,a}=setup();
+  g.createTokens({name:'Goblin',count:2,power:1,toughness:1});
+  const hits=a.battlefield.map(c=>({source:c.id,amount:1}));
+  expect(()=>g.combatDamage('player',[{source:'Goblin',amount:1}])).toThrow(/IDs/);
+  expect(()=>g.combatDamage('player',[...hits,{...hits[0],amount:3}])).toThrow();
+  expect(h.life).toBe(40);
+  g.combatDamage('player',hits);
+  expect(h.life).toBe(38);
+});

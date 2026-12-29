@@ -128,6 +128,8 @@ export const TOOLS = [
   // --- both players ---
   tool('combat_damage', "Record combat damage to a player, once per damage step after blocks, including separate first strike and regular hits: list every creature that dealt damage to them and how much. Use it both when your attackers hit the player and when the player's attackers hit you. It applies lifelink automatically for these hits, lowers their life, gives poison counters instead for infect (and adds toxic's poison), and counts commander damage on its own (21 from one commander is lethal), so never call change_life or commander_damage for the same damage.", {
     to: { type: 'string', enum: ['you', 'player'], description: 'Who took the damage.' },
+    step: {type:'string', enum:['first','regular'], description:'First strike damage or regular damage. Double strike deals in both.'},
+    combat: num('Combat number within this turn, starting at 1. Only increment for an extra combat phase.'),
     hits: {
       type: 'array',
       description: 'One entry per creature that dealt combat damage to that player.',
@@ -141,7 +143,7 @@ export const TOOLS = [
         required: ['source', 'amount'],
       },
     },
-  }, ['to', 'hits']),
+  }, ['to', 'hits', 'step']),
   tool('poison_counters', 'Give or remove poison counters outside combat: proliferate, an ability, or a correction. Combat damage from infect or toxic creatures is counted by combat_damage. 10 poison counters and that player loses.', {
     player: { type: 'string', enum: ['you', 'player'] },
     amount: num('Poison counters to add, or negative to remove.'),
@@ -338,7 +340,7 @@ async function dispatch({ game, cards, rules, profile }, name, input) {
     case 'shuffle_library':
       return g.shuffleLibrary();
     case 'combat_damage':
-      return g.combatDamage(input.to, input.hits);
+      return g.combatDamage(input.to, input.hits, {step:input.step, combat:input.combat});
     case 'poison_counters':
       return g.addPoison(input.player, input.amount, input.reason);
     case 'change_life':

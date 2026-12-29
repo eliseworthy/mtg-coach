@@ -216,6 +216,7 @@ Use Node 22.19+ or Node 24 LTS for development and run `npm ci` to install the l
 | `npm run test:smoke` | Run the existing offline suite, including local HTTP, SQLite and MCP stdio checks. |
 | `npm test` | Run both Vitest suites. |
 | `npm run coverage` | Run both suites and write the V8 report to `coverage/index.html`. Child processes and the separate Worker run are outside this report. |
+| `npm run test:second-wave` | Run 480 seeded creature races and 24 checks using 16 additional MTGJSON precons. The first run downloads the deck lists. Replay one seed with `npm run test:second-wave -- node_modules/.cache/betta-next 10002`. These games skip blockers, most triggers and noncreature spells. |
 | `npm run test:precons` | Download twelve public MTGJSON decks on first run, then check 132 ordered pairings and 35 focused scenarios. Pass a cache directory after `--` to reuse existing downloads. |
 | `npm run test:worker` | Play through the local Cloudflare runtime using Wrangler, D1, R2 and Durable Objects. |
 
