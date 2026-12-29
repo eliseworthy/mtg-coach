@@ -210,7 +210,33 @@ export const TOOLS = [
 
 // Every tool call ends with a state-based check on attachments: an Aura whose
 // permanent left goes to the graveyard, Equipment falls off and stays.
+// Restore in place since the turn loop also holds references to sides and cards.
+function restoreState(target, saved) {
+  for (const key of Object.keys(target)) if (!Object.hasOwn(saved, key)) delete target[key];
+  if (Array.isArray(target)) target.length = saved.length;
+  for (const [key, value] of Object.entries(saved)) {
+    const current = target[key];
+    if (value && current && typeof value === 'object' && typeof current === 'object' &&
+        Array.isArray(value) === Array.isArray(current) && current.id === value.id)
+      restoreState(current, value);
+    else target[key] = value;
+  }
+}
+
 export async function runTool(ctx, name, input) {
+  // The agent retries rejected calls. Preserve the root object held by the loop.
+  const state = ctx.game?.s;
+  if (!state) return applyTool(ctx, name, input);
+  const before = structuredClone(state);
+  try {
+    return await applyTool(ctx, name, input);
+  } catch (error) {
+    restoreState(state, before);
+    throw error;
+  }
+}
+
+async function applyTool(ctx, name, input) {
   const sides = ['human', 'agent'].filter(side => ctx.game?.s?.[side]?.battlefield && !ctx.game.s[side].enduringStory);
   let result = await dispatch(ctx, name, input);
   for (const side of sides) {
@@ -255,7 +281,7 @@ async function dispatch({ game, cards, rules, profile }, name, input) {
     case 'put_on_bottom':
       return g.putOnBottom(input.cards);
     case 'draw_cards':
-      return g.drawCards(input.count || 1);
+      return g.drawCards(input.count ?? 1);
     case 'play_land':
       return g.playLand(input.card, { tapped: input.tapped, extra: input.extra });
     case 'cast_spell': {

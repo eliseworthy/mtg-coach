@@ -135,7 +135,9 @@ export class Game {
     if (i >= 0) return i;
     i = arr.findIndex((c) => c.name.toLowerCase() === r);
     if (i >= 0) return i;
-    return arr.findIndex((c) => c.name.toLowerCase().startsWith(r));
+    const matches = arr.filter(c => c.name.toLowerCase().startsWith(r));
+    if (new Set(matches.map(c => c.name)).size > 1) return -1;
+    return matches.length ? arr.indexOf(matches[0]) : -1;
   }
 
   // Where is this card? Never searches the library unless asked to, so the
@@ -785,10 +787,18 @@ export class Game {
 
   lookAtTop(count = 1) {
     const top = this.s.agent.library.slice(0, Math.max(1, Math.min(count, 20)));
+    this.s.inspected = top.map(c => c.id);
     return `Top ${top.length} (first = top): ${top.map((c) => `${c.id} ${c.name}${this.cards?.text(c.name) ? ` [${this.cards.text(c.name, 120)}]` : ''}`).join(' | ')}. Use arrange_top to keep, bottom, bin, or take them.`;
   }
 
   arrangeTop({ top = [], bottom = [], graveyard = [], hand = [], exile = [] }) {
+    const inspected = this.s.inspected || [];
+    const refs = [...top, ...bottom, ...graveyard, ...hand, ...exile];
+    if (new Set(refs).size !== refs.length || refs.some(id => !inspected.includes(id)) ||
+        inspected.some((id,i) => this.s.agent.library[i]?.id !== id)) {
+      throw new Error("Can't find a unique selection in the inspected cards. Look again.");
+    }
+    delete this.s.inspected;
     const takeLib = (r) => this.take('agent', 'library', r);
     const t = top.map(takeLib);
     const b = bottom.map(takeLib);
@@ -1213,6 +1223,17 @@ export class Game {
     const h = this.s.human;
     if (action === 'add') {
       if (!name) throw new Error('name is required to add a permanent.');
+      if (!token && ['graveyard', 'exile'].includes(from)) {
+        const i = this.indexOf(h[from], id || name);
+        if (i >= 0 || id) {
+          if (i < 0 || h[from][i].name.toLowerCase() !== name.toLowerCase() || count !== 1)
+            throw new Error('Select one matching card from ' + from);
+          const card = this.take('human', from, h[from][i].id);
+          this.place('human', 'battlefield', card, { tapped });
+          if (note) h.battlefield.at(-1).note = note;
+          return this.log('player', card.name + ' returned from ' + from + ' as ' + card.id);
+        }
+      }
       const fromCommand = this.indexOf(h.command, name);
       if (fromCommand >= 0 && !token) {
         const c = h.command.splice(fromCommand, 1)[0];
