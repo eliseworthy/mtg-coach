@@ -31,6 +31,7 @@ function summarize(c) {
     power: c.power,
     toughness: c.toughness,
     loyalty: c.loyalty,
+    colors: c.colors,
     color_identity: c.color_identity || [],
     keywords: c.keywords || [],
     faces: faces && faces.length > 1 ? faces : undefined,

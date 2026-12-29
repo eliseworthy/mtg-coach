@@ -441,7 +441,7 @@ export class Game {
     const printed = this.printedCost(candidate.name);
     if (!free && cost === undefined && !printed) throw new Error('No known mana cost. Look up the card or specify an alternative payment.');
     const payment = this.payForPlayer(free ? '{0}' : cost ?? printed, {
-      side: 'agent', tap, x, what: candidate.name,
+      side: 'agent', tap, x, spell: morph ? '' : candidate.name, what: candidate.name,
       tax: from === 'command' ? this.commanderTax('agent', candidate.name) : 0,
     });
     const warnings = payment.notes;
@@ -1196,8 +1196,48 @@ export class Game {
     return this.cards?.isType(card.name, 'land') === true || /^(plains|island|swamp|mountain|forest|wastes)$/i.test(card.name);
   }
 
+  hasSubtype(card, type) {
+    if (!type || card.hiddenName) return false;
+    const text = card.token ? card.tokenText : this.cards?.typeLine(card.name)?.split('//')[0].split('—')[1];
+    return (text || '').toLowerCase().split(/[\s,]+/).includes(type.toLowerCase()) ||
+      /^changeling\b/im.test(card.token ? card.tokenText : this.cards?.oracle(card.name) || '');
+  }
+
+  // Mana types a land could produce ignore tap status and activation costs.
+  // Stop cycles between Reflecting Pools and Exotic Orchards.
+  landManaTypes(side, visited = new Set()) {
+    const types = new Set();
+    const other = side === 'agent' ? 'human' : 'agent';
+    for (const c of this.s[side].battlefield) {
+      if (!this.isLand(c) || visited.has(c.id) || c.name === 'Reflecting Pool') continue;
+      const opts = manaOptions(c, {
+        cards: this.cards, identity: this.commanderColors(side),
+        opponentColors: () => this.landManaTypes(other, new Set([...visited, c.id])).filter(t => t !== 'C'),
+      });
+      for (const opt of opts || []) for (const t of opt.units.flat()) types.add(t);
+    }
+    return [...types];
+  }
+
+  amberColors(board) {
+    const colors = new Set();
+    for (const c of board) {
+      const type = c.token ? c.tokenText : this.cards?.typeLine(c.name)?.split('//')[0];
+      if (!/\blegendary\b/i.test(type) || !/\b(creature|planeswalker)\b/i.test(type)) continue;
+      if (c.token) {
+        for (const [color, letter] of Object.entries(COLOR_LETTER))
+          if (type.toLowerCase().split(/\W+/).includes(color)) colors.add(letter);
+      } else {
+        const data = this.cards.get(c.name);
+        const fallback = /^devoid\b/im.test(data.oracle_text) ? [] : data.mana_cost.match(/[WUBRG]/g) || [];
+        for (const color of data.colors ?? fallback) colors.add(color);
+      }
+    }
+    return [...colors];
+  }
+
   // What a side could tap for mana right now: [{ id, name, options, creature }].
-  manaSources(side, { exclude = [], only = null } = {}) {
+  manaSources(side, { exclude = [], only = null, spell = null } = {}) {
     const other = side === 'human' ? 'agent' : 'human';
     const board = this.s[side].battlefield;
     const tron = ['Mine', 'Tower', 'Power Plant'].every(part => board.some(c => c.name === "Urza's " + part));
@@ -1208,13 +1248,27 @@ export class Game {
       cards: this.cards,
       identity: this.commanderColors(side),
       // Exotic Orchard: whatever the other side's lands could make.
-      opponentColors: () => [...new Set(this.s[other].battlefield.filter((c) => this.isLand(c)).flatMap((c) => (manaOptions(c, { cards: this.cards, identity: this.commanderColors(other) }) || []).flatMap((o) => o.units.flat())))].filter((c) => c !== 'C'),
+      opponentColors: () => this.landManaTypes(other).filter(t => t !== 'C'),
     };
     const out = { sources: [], unknown: [], tapped: 0 };
     for (const c of this.s[side].battlefield) {
       if (exclude.includes(c.id) || (only && !only.includes(c.id))) continue;
       if (c.hiddenName) continue;
+      if (c.name === 'Temple of the False God' && board.filter(land => this.isLand(land)).length < 5) continue;
       let options = manaOptions(c, ctx);
+      if (c.name === 'Mox Amber' || c.name === 'Reflecting Pool') {
+        const colors = c.name === 'Mox Amber' ? this.amberColors(board) : this.landManaTypes(side);
+        options = colors.length ? [{ units: [colors], tap: true }] : [];
+      }
+      if (spell !== null && options) {
+        const casting = {name: spell};
+        if (c.name === 'Giada, Font of Hope' && (!spell || !this.hasSubtype(casting, 'Angel'))) options = [];
+        if (c.name === 'Cavern of Souls') {
+          const type = c.note?.trim().replace(/^(?:chosen (?:type|creature type)|type)[: ]+\s*/i, '');
+          if (!spell || !this.isCreature(casting) || !this.hasSubtype(casting, type))
+            options = options.filter(o => o.units.flat().includes('C'));
+        }
+      }
       if (options === null) {
         // A card we can't look up. If the player says they tapped it, believe them.
         if (only) options = [{ units: [['W', 'U', 'B', 'R', 'G', 'C']], tap: true, caveat: "couldn't read its text" }];
@@ -1261,7 +1315,7 @@ export class Game {
 
   // The player pays `costStr`: pick their sources (or use the ones they
   // named), tap them, or throw an error that says what's missing.
-  payForPlayer(costStr, { side = 'human', tap, x, tax = 0, what = 'that', exclude = [] } = {}) {
+  payForPlayer(costStr, { side = 'human', tap, x, tax = 0, spell = '', what = 'that', exclude = [] } = {}) {
     const h = this.s[side];
     const who = side === 'human' ? this.s.playerName : 'Opponent';
     if (costStr === '' || (costStr && !/^(?:\{[^{}]+\}\s*)+$/.test(costStr))) throw new Error('Use mana symbols like {2}{G}.');
@@ -1278,7 +1332,7 @@ export class Game {
         return c.id;
       });
     }
-    const pool = this.manaSources(side, { exclude, only });
+    const pool = this.manaSources(side, { exclude, only, spell });
     const plan = planPayment(cost, pool.sources, { x: x || 0, tax });
     const full = `${costStr || '{0}'}${tax ? ` plus {${tax}} commander tax` : ''}${cost.x ? ` with X=${x}` : ''}`;
     if (!plan.ok) {
@@ -1352,7 +1406,7 @@ export class Game {
     let paid = 'without paying its mana cost';
     let notes = [];
     if (!free || tax) {
-      const r = this.payForPlayer(free ? '{0}' : cost ?? printed, { tap, x, tax, what: morph ? 'face-down creature' : cardName });
+      const r = this.payForPlayer(free ? '{0}' : cost ?? printed, { tap, x, tax, spell: morph ? '' : cardName, what: morph ? 'face-down creature' : cardName });
       paid = r.tapped ? `paid ${r.full}: tapped ${r.tapped}` : `paid ${r.full}`;
       notes = r.notes;
     }
