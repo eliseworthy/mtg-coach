@@ -242,14 +242,19 @@ export async function runTool(ctx, name, input) {
   // Avoid copying an entire game's signed model responses for every action.
   const { messages, transcript, ...mutable } = state;
   const before = structuredClone(mutable);
+  const reports = [];
+  ctx.game.effectReports = reports;
   try {
-    return await applyTool(ctx, name, input);
+    const result = await applyTool(ctx, name, input);
+    return reports.length ? result + ' Already resolved, do not repeat: ' + reports.join(' ') : result;
   } catch (error) {
     if (Object.hasOwn(state, 'messages')) before.messages = messages;
     if (Object.hasOwn(state, 'transcript')) before.transcript = transcript;
     restoreState(state, before);
     ctx.game.fx = null;
     throw error;
+  } finally {
+    delete ctx.game.effectReports;
   }
 }
 

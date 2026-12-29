@@ -95,3 +95,47 @@ test('Ur-Dragon discounts other Dragons only while in command or on the battlefi
   g.castSpell('Dragon');
   expect(a.battlefield.at(-1).name).toBe('Dragon');
 });
+
+test('Giada counts existing Angels once per entry, with Scales, never on control changes',()=>{
+  const {g,put}=setup();
+  put('Giada, Font of Hope');
+  put('Hardened Scales');
+  const first=put('Angel');
+  expect(first.counters?.['+1/+1']).toBe(2);
+  const second=put('Angel');
+  expect(second.counters?.['+1/+1']).toBe(3);
+  g.changeControl(first.id,'agent');
+  g.changeControl(first.id,'player');
+  expect(g.byId(first.id).card.counters['+1/+1']).toBe(2);
+});
+
+test('Edgar triggers on a countered Vampire, never himself or a reanimation',async()=>{
+  const {g,define,a}=setup(['Edgar Markov']);
+  define('Edgar Markov','Legendary Creature — Vampire Knight');
+  define('Blood Artist','Creature — Vampire');
+  const {runTool}=await import('../src/tools.js');
+  a.hand.push(g.mk('Blood Artist'));
+  const msg=await runTool({game:g,cards:g.cards},'cast_spell',{card:'Blood Artist',free:true,resolves_to:'countered'});
+  expect(msg).toMatch(/Edgar Markov.*Vampire/);
+  g.moveCard('Blood Artist','battlefield');
+  g.castSpell('Edgar Markov',{free:true});
+  expect(a.battlefield.filter(c=>c.token)).toHaveLength(1);
+});
+
+test.each(['agent','human'])('Krenko counts Goblins before activation for %s',side=>{
+  const {g,put,define}=setup();
+  define('Krenko, Mob Boss','Legendary Creature — Goblin Warrior');
+  const boss=put('Krenko, Mob Boss',side);
+  g.playerPermanent({action:'add',name:'Goblin',token:true,note:'1/1 red Goblin creature'});
+  if(side==='agent')g.activate(boss.id,{tapSelf:true});
+  else g.playerPay('{0}',{tapSelf:true,card:boss.id});
+  expect(g.s[side].battlefield.filter(c=>c.token)).toHaveLength(side==='agent'?1:3);
+});
+
+test('Lathril creates tokens for damage actually dealt exactly once on retry',()=>{
+  const {g,a,put,define}=setup();
+  define('Lathril, Blade of the Elves','Legendary Creature — Elf Noble');
+  const c=put('Lathril, Blade of the Elves','agent');
+  for(let i=0;i<2;i++)g.combatDamage('player',[{source:c.id,amount:3}]);
+  expect(a.battlefield.filter(c=>c.token&&g.hasSubtype(c,'Elf'))).toHaveLength(3);
+});

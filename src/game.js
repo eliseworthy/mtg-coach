@@ -204,7 +204,24 @@ export class Game {
     return false;
   }
 
-  place(side, zone, card, { keepZone = false, position = 'top', tapped } = {}) {
+  automaticEffect(side, message) {
+    this.effectReports?.push(message);
+    this.log(side === 'human' ? 'player' : 'agent', message);
+  }
+
+  resolveGiada(side, card, existing) {
+    if (!this.isCreature(card) || !this.hasSubtype(card, 'Angel')) return;
+    const copies = existing.filter(c => c.name === 'Giada, Font of Hope').length;
+    if (!copies) return;
+    const angels = existing.filter(c => this.isCreature(c) && this.hasSubtype(c,'Angel')).length;
+    const scales = existing.filter(c => c.name === 'Hardened Scales').length;
+    const count = copies * angels + scales;
+    if (!count) return;
+    card.counters = {...card.counters, '+1/+1': (card.counters?.['+1/+1'] || 0) + count};
+    this.automaticEffect(side, `Giada added ${count} +1/+1 counters to ${card.name} on entry.`);
+  }
+
+  place(side, zone, card, { entering = true, existing, keepZone = false, position = 'top', tapped } = {}) {
     const c = { ...card };
     if (zone !== 'battlefield' && c.hiddenName) {
       c.name = c.hiddenName;
@@ -226,6 +243,7 @@ export class Game {
       return `${c.name} went back to ${this.s.playerName}'s hand (${this.s.human.handCount} cards now).`;
     }
     if (zone === 'battlefield') {
+      if (entering) this.resolveGiada(side, c, existing || this.s[side].battlefield);
       c.tapped = tapped ?? this.entersTapped(side, c);
       c.enteredTurn = this.s.turn;
     } else {
@@ -463,6 +481,7 @@ export class Game {
     const dest = resolvesTo || (isPermanent ? 'battlefield' : 'graveyard');
     const flashback = from === 'graveyard' && /\bflashback\b/i.test(note || '');
     const finalZone = flashback ? 'exile' : dest === 'countered' ? 'graveyard' : dest;
+    this.onVampireCast('agent', card);
     const extra = this.place('agent', finalZone, card);
     const theirTurn = this.s.active === 'human';
     this.spotlight(card, 'cast', { spell: !isPermanent, theirTurn, targets });
@@ -504,6 +523,7 @@ export class Game {
       card.tapped = true;
     }
     const warnings = this.tapSources(tap);
+    if (tapSelf && card.name === 'Krenko, Mob Boss') this.resolveKrenko('agent');
     if (zone === 'battlefield' || zone === 'graveyard' || zone === 'command') this.spotlight(card, 'activated');
     return [this.log('agent', `activated ${card.name}${description ? `: ${description}` : ''}`), warnings.join('; ')].filter(Boolean).join(' ');
   }
@@ -875,16 +895,35 @@ export class Game {
     return notes.length ? `${notes.join('. ')}.` : '';
   }
 
-  createTokens({ name, text = '', power, toughness, count = 1, tapped = false }) {
+  onVampireCast(side, spell) {
+    if (!this.hasSubtype(spell, 'Vampire')) return;
+    const {command, battlefield} = this.s[side];
+    const copies = [...command, ...battlefield].filter(c => c.name === 'Edgar Markov' && c.id !== spell.id).length;
+    if (copies) this.abilityTokens(side, 'Edgar Markov', 'Vampire', 'black', copies);
+  }
+
+  resolveKrenko(side) {
+    const count = this.s[side].battlefield.filter(c => this.isCreature(c) && this.hasSubtype(c, 'Goblin')).length;
+    this.abilityTokens(side, 'Krenko', 'Goblin', 'red', count);
+  }
+
+  abilityTokens(side, source, name, color, count) {
+    if (!count) return;
+    const result = this.createTokens({name, text: `${color} ${name} creature`, power:1, toughness:1, count}, side);
+    this.effectReports?.push(source + ': ' + result);
+  }
+
+  createTokens({ name, text = '', power, toughness, count = 1, tapped = false }, side = 'agent') {
     if (!Number.isSafeInteger(count) || count < 0 || count > 250) throw new Error('Use batches of 0 to 250 tokens.');
+    const existing = [...this.s[side].battlefield];
     const made = [];
     for (let i = 0; i < count; i++) {
       const pt = power !== undefined ? `${power}/${toughness}` : '';
       const t = this.mk(name, 't', { token: true, tokenText: [pt, text].filter(Boolean).join(' ') });
-      this.place('agent', 'battlefield', t, { tapped });
+      this.place(side, 'battlefield', t, { tapped, existing });
       made.push(t.id);
     }
-    return this.log('agent', `created ${made.length} ${name} token(s): ${made.join(', ')}`);
+    return this.log(side === 'human' ? 'player' : 'agent', `created ${made.length} ${name} token(s): ${made.join(', ')}`);
   }
 
   searchLibrary(name, to = 'hand', { tapped } = {}) {
@@ -975,7 +1014,7 @@ export class Game {
     const c = { ...card, owner: card.owner || fromSide };
     if (c.owner === toSide) delete c.owner; // going home
     if (/until end of turn/i.test(note || '')) c.returnTo = fromSide;
-    this.place(toSide, 'battlefield', c, { tapped: tapped ?? c.tapped });
+    this.place(toSide, 'battlefield', c, { entering: zone !== 'battlefield', tapped: tapped ?? c.tapped });
     const placed = this.s[toSide].battlefield[this.s[toSide].battlefield.length - 1];
     if (note) placed.note = note;
     if (toSide === 'agent') this.spotlight(placed, 'gained control of');
@@ -1086,6 +1125,7 @@ export class Game {
     // Persist completed hits for this turn so a retry after reload is harmless.
     const previous = this.s.damageLedger;
     const recorded = new Map(previous?.turn === this.s.turn ? previous.hits : []);
+    let elves = 0;
     const repeated = [];
     const side = this.side(to);
     const from = side === 'agent' ? 'human' : 'agent';
@@ -1121,6 +1161,7 @@ export class Game {
         continue;
       }
       recorded.set(key, n);
+      if (name === 'Lathril, Blade of the Elves') elves += n;
       // Infect damage to a player is poison counters, not life; toxic adds poison too.
       const infect = this.hasInfect(card, name);
       if (card ? this.hasKeyword(card, 'lifelink') : /^lifelink\b/im.test(this.cards?.oracle(name) || '')) gained += n;
@@ -1139,6 +1180,7 @@ export class Game {
     if (repeated.length) out.push('Skipped already recorded damage for ' + repeated.join(', '));
     if (!total && !poisonTotal && !fromCommanders.length) return out[0] || 'No combat damage was dealt.';
     this.s.damageLedger = {turn: this.s.turn, hits: [...recorded]};
+    if (elves) this.abilityTokens(from, 'Lathril', 'Elf Warrior', 'green', elves);
     if (gained) out.push(this.changeLife(from, gained, 'lifelink'));
     if (total) out.push(this.changeLife(to, -total, `combat damage: ${parts.join(', ')}`).replace(/\.$/, ''));
     if (poisonTotal) out.push(this.addPoison(to, poisonTotal, poison.join(', ')).replace(/\.$/, ''));
@@ -1200,7 +1242,7 @@ export class Game {
 
   hasSubtype(card, type) {
     if (!type || card.hiddenName) return false;
-    const text = card.token ? card.tokenText : this.cards?.typeLine(card.name)?.split('//')[0].split('—')[1];
+    const text = card.token ? [card.name, card.tokenText].join(' ') : this.cards?.typeLine(card.name)?.split('//')[0].split('—')[1];
     return (text || '').toLowerCase().split(/[\s,]+/).includes(type.toLowerCase()) ||
       /^changeling\b/im.test(card.token ? card.tokenText : this.cards?.oracle(card.name) || '');
   }
@@ -1444,6 +1486,7 @@ export class Game {
     const dest = resolvesTo || (isPermanent ? 'battlefield' : 'graveyard');
     const flashback = from === 'graveyard' && /\bflashback\b/i.test(note || '');
     const finalZone = flashback ? 'exile' : dest === 'countered' ? 'graveyard' : dest;
+    this.onVampireCast('human', c);
     const extra = this.place('human', finalZone, c);
     if (from === 'hand') this.leftHand(cardName);
     const t = targets ? ` targeting ${targets}` : '';
@@ -1464,7 +1507,10 @@ export class Game {
     }
     const what = forWhat || (self ? `${self.name}'s ability` : 'that');
     const r = this.payForPlayer(costStr, { tap, what, exclude: tapSelf && self ? [self.id] : [] });
-    if (tapSelf && self) self.tapped = true;
+    if (tapSelf && self) {
+      self.tapped = true;
+      if (self.name === 'Krenko, Mob Boss') this.resolveKrenko('human');
+    }
     const msg = this.log('player', `paid ${r.full} for ${what}${r.tapped ? `: tapped ${r.tapped}` : ''}${tapSelf && self ? ` and ${self.name}` : ''}`);
     return [`${msg}.`, r.notes.length ? `Note: ${r.notes.join('; ')}.` : ''].filter(Boolean).join(' ');
   }
@@ -1495,11 +1541,12 @@ export class Game {
         if (note) h.battlefield[h.battlefield.length - 1].note = note;
         return this.log('player', `put commander ${c.name} onto the battlefield as ${c.id} without casting`);
       }
+      const existing = [...h.battlefield];
       const ids = [];
       const n = count;
       for (let i = 0; i < n; i++) {
         const c = this.mk(name, 'p', token ? { token: true, tokenText: note || name } : {});
-        this.place('human', 'battlefield', c, { tapped });
+        this.place('human', 'battlefield', c, { tapped, existing });
         if (note) h.battlefield[h.battlefield.length - 1].note = note;
         ids.push(c.id);
       }
