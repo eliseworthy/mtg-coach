@@ -1,6 +1,7 @@
 // The agent loop: send the player's message + a fresh game-state snapshot to
 // Claude, run whatever tools it calls against the engine, repeat until it
 // replies in plain text.
+import { publicPermanents, reference } from './rule-topics.js';
 import { TOOLS, runTool } from './tools.js';
 import { systemBlocks } from './prompts.js';
 
@@ -74,8 +75,8 @@ export function prepareMessages(messages, { dropAllThinking = false } = {}) {
       m.content = m.content.filter((b) => b.type !== 'thinking' && b.type !== 'redacted_thinking');
       if (!m.content.length) m.content = [{ type: 'text', text: '…' }];
     }
-    if (i === lastSnapshot || m.role !== 'user' || !Array.isArray(m.content)) return;
-    m.content = m.content.filter((b) => !isSnapshot(b));
+    if ((lastSnapshot >= 0 && i >= lastSnapshot) || m.role !== 'user' || !Array.isArray(m.content)) return;
+    m.content = m.content.filter((b) => !isSnapshot(b) && !(b.type === 'text' && b.text.trimStart().startsWith('<rules_reference>')));
     for (const b of m.content) {
       // Games saved before snapshots had their own block.
       if (b.type === 'text') b.text = b.text.replace(/\n*<game_state>[\s\S]*?<\/game_state>/g, '').trim() || '(earlier message)';
@@ -115,15 +116,61 @@ export function splitVoices(text) {
   return out;
 }
 
+// Check lands look at the battlefield before the new land enters.
+// Leave optional reveals and other choices to the player and opponent.
+function entersTapped(game, oracle) {
+  const check = oracle.match(/enters (?:the battlefield )?tapped unless you control an? (\w+) or an? (\w+)\./i);
+  if (check) {
+    const types = check.slice(1).map(type => type.toLowerCase());
+    return !game.s.human.battlefield.some(c => {
+      const subtypes = game.cards.typeLine(c.name)?.split('//')[0].split('—')[1]?.trim().split(/\s+/);
+      return types.some(type => subtypes?.includes(type) || c.name.toLowerCase() === type);
+    });
+  }
+  return /\benters (?:the battlefield )?tapped\./i.test(oracle);
+}
+
+// Resolve only explicit, present-tense land plays. Other sources, corrections,
+// questions and uncertain names still go through the normal tool conversation.
+function recordLandPlay(game, text) {
+  const { s, cards } = game;
+  const prefix = s.playerName + ': ';
+  if (s.over || s.active !== 'human' || !text.startsWith(prefix)) return null;
+  const message = text.slice(prefix.length).trim().replace(/^(?:(?:ok(?:ay)?|alright|all right|so)[.,!]?\s+)*/i, '');
+  const [sentence] = message.split(/[.!\n]/);
+  if (sentence.includes('?')) return null;
+  const [clause] = sentence.split(/,?\s+(?:and|then|pass|your turn)\b/i);
+  const play = clause.trim().match(/^i play\s+(?:(?:an?|my)\s+)?(?:basic\s+)?(.+?)(?:\s+(untapped|tapped))?$/i);
+  if (!play) return null;
+  const raw = play[1].trim();
+  const card = cards?.get(raw);
+  const name = card?.name || raw;
+  if (name.toLowerCase() !== raw.toLowerCase() || !game.isLand({ name })) return null;
+
+  const explicit = Boolean(play[2]);
+  const tapped = explicit ? play[2].toLowerCase() === 'tapped' : entersTapped(game, card?.oracle_text || '');
+  game.playerPermanent({ action: 'add', name, from: 'hand', tapped });
+  const land = s.human.battlefield.at(-1);
+  return { id: land.id, name, explicit };
+}
+
 // onStep is called after every model call + tool round, so the server can
 // save progress and the UI can show plays as they happen.
 export async function runAgent({ game, cards, rules, profile, llm, onStep }, userText) {
   const s = game.s;
+  const land = recordLandPlay(game, userText);
+  const prefix = s.playerName + ': ';
+  const question = userText.startsWith(prefix) ? userText.slice(prefix.length).split('\n\n')[0] : '';
+  const ref = await reference(rules, game, question);
+  let checkedEntry = false;
+  const recorded = land
+    ? `\nAlready recorded this play: ${land.name} (${land.id}) from hand. Do not add it again. Check entry conditions and use player_permanent update if needed.`
+    : '';
   s.messages.push({
     role: 'user',
     content: [
       { type: 'text', text: userText },
-      { type: 'text', text: `<game_state>\n${game.agentSnapshot()}\n</game_state>` },
+      { type: 'text', text: `<game_state>\n${game.agentSnapshot()}${recorded}${ref}\n</game_state>` },
     ],
   });
 
@@ -179,12 +226,24 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
       break;
     }
 
+    const before = new Set(publicPermanents(game).map(c => c.id));
     const results = [];
     for (const u of uses) {
       let out;
       let isError = false;
       try {
-        out = String(await runTool({ game, cards, rules, profile }, u.name, u.input || {}));
+        const input = u.input || {};
+        // Some models still echo the announced play. Scope deduplication to
+        // this message only, never to all copies of a land on the table.
+        if (land && u.name === 'player_permanent' && input.action === 'add' &&
+            !input.token && (!input.from || input.from === 'hand') &&
+            input.name?.trim().toLowerCase() === land.name.toLowerCase()) {
+          const existing = s.human.battlefield.find(c => c.id === land.id);
+          if (existing && !land.explicit && input.tapped === true) existing.tapped = true;
+          out = `${land.name} (${land.id}) was already recorded from hand.`;
+        } else {
+          out = String(await runTool({ game, cards, rules, profile }, u.name, input));
+        }
       } catch (e) {
         out = `Error: ${e.message}`;
         isError = true;
@@ -192,6 +251,14 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
       if (isError) console.log(`[agent]   ✗ ${u.name} ${JSON.stringify(u.input)} → ${out.slice(0, 200)}`);
       actions.push({ tool: u.name, input: u.input, result: out, error: isError });
       results.push({ type: 'tool_result', tool_use_id: u.id, content: out, ...(isError ? { is_error: true } : {}) });
+    }
+    if (!checkedEntry && rules) {
+      const entered = publicPermanents(game).filter(c => !before.has(c.id));
+      if (entered.length) {
+        const extra = await reference(rules, game, '', entered);
+        if (extra && extra !== ref) results.push({ type: 'text', text: extra });
+        checkedEntry = !!extra;
+      }
     }
     s.messages.push({ role: 'user', content: results });
     await onStep?.();

@@ -143,7 +143,7 @@ function zone(label, cards, opts) {
 }
 
 function zones(side) {
-  const lands = side.battlefield.filter((c) => c.type.includes('land') && !c.type.includes('creature'));
+  const lands = side.battlefield.filter((c) => c.isLand ?? /\bland\b/i.test(c.type.split('//')[0]));
   // Each Equipment or Aura sits right after the permanent it's on.
   const rest = side.battlefield.filter((c) => !lands.includes(c));
   const ids = new Set(rest.map((c) => c.id));
@@ -152,7 +152,7 @@ function zones(side) {
   const html = [
     zone('Command zone', side.command, { cmd: true }),
     zone('Battlefield', other, { tags: true }),
-    zone('Lands', lands),
+    zone('Lands', lands, { tags: true }),
     zone('Graveyard', side.graveyard),
     zone('Exile', side.exile),
   ].join('');
@@ -184,7 +184,7 @@ function render(v) {
   $('#agentLife').textContent = a.life;
   $('#agentLife').classList.toggle('low', a.life <= 10);
   $('#agentCmdDmg').innerHTML = commanderDamage(a.commanderDamageTaken, h.commanders, 'you', a.poison);
-  $('#agentCounts').innerHTML = [`Hand ${a.handCount}`, `Library ${a.libraryCount}`, `Mana open ${a.openMana ?? 0}`, v.active === 'agent' && (v.landPlayed ? 'Land played' : 'Land available')].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
+  $('#agentCounts').innerHTML = [a.enduringStory && 'Enduring story', `Hand ${a.handCount}`, `Library ${a.libraryCount}`, `Mana open ${a.openMana ?? 0}`, v.active === 'agent' && (v.landPlayed ? 'Land played' : 'Land available')].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
   $('#agentSpells').innerHTML = spellStrip(v);
   $('#agentZones').innerHTML = zones(a);
   $('#agentHand').innerHTML = a.hand ? zone('Hand (hidden from you)', a.hand) : '';
@@ -194,7 +194,7 @@ function render(v) {
   $('#humanLife').textContent = h.life;
   $('#humanLife').classList.toggle('low', h.life <= 10);
   $('#humanCmdDmg').innerHTML = commanderDamage(h.commanderDamageTaken, a.commanders, 'opponent', h.poison);
-  $('#humanCounts').innerHTML = [`Hand ${h.handCount ?? '?'}`, `Mana open ${h.openMana ?? 0}`].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
+  $('#humanCounts').innerHTML = [h.enduringStory && 'Enduring story', `Hand ${h.handCount ?? '?'}`, `Mana open ${h.openMana ?? 0}`].filter(Boolean).map((x) => `<span>${x}</span>`).join('');
   $('#humanZones').innerHTML = zones(h);
   renderHand(v);
 

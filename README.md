@@ -195,6 +195,8 @@ In Claude, hidden information is on the honor system: Claude sees its own hand i
 
 ## Rules search by meaning (optional)
 
+The opponent and private coach can look up mechanics mentioned in play, including newly entered permanents and combat keywords. The app sends only predefined rules terms to Pinecone. Exact rule numbers, unrecognized queries and failed searches use the local Comprehensive Rules. The Worker reads its fallback from R2 at `rules/rules.txt`. Refresh that object when updating the Pinecone index.
+
 Put a free [Pinecone](https://app.pinecone.io) key in `.env` as `PINECONE_API_KEY`, then load the rules once with `npm run load-rules`. Without it, rules lookups use a keyword search, which handles rule numbers and most plain questions.
 
 ## Playing tips

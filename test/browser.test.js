@@ -72,6 +72,10 @@ test('a resumed game hides opposing cards and updates life totals after a player
     playerName: 'Sam',
     agentDeck: { commanders: ['Talrand, Sky Summoner'], cards: [{ name: 'Island', count: 99 }] },
   }, new CardDB('test/fixtures/cards.json'));
+  game.cards.put({ name: 'Dryad Arbor', type_line: 'Land Creature — Forest Dryad', power: '1', toughness: '1' });
+  game.playerPermanent({ action: 'add', name: 'Island', count: 2, tapped: true });
+  game.playerPermanent({ action: 'add', name: 'Dryad Arbor' });
+  game.playerPermanent({ action: 'add', name: 'Sol Ring' });
   const messages = [];
   fetch.mockImplementation(async (path, options) => {
     if (path === '/api/me') return Response.json({ signedIn: true, user: { name: 'Sam' } });
@@ -79,6 +83,7 @@ test('a resumed game hides opposing cards and updates life totals after a player
     if (path === '/api/game') return Response.json(game.publicView());
     if (path === '/api/message') {
       messages.push(JSON.parse(options.body).text);
+      game.playerPermanent({ action: 'remove', name: 'Island' });
       game.s.human.life = 38;
       return Response.json({ view: game.publicView() });
     }
@@ -88,8 +93,14 @@ test('a resumed game hides opposing cards and updates life totals after a player
   await vi.waitFor(() => expect($('#humanName').textContent).toBe('Sam'));
   expect($('#agentHand').textContent).not.toContain('Island');
   expect($('#humanLife').textContent).toBe('40');
-  $('#sayInput').value = '  I lose two life.  ';
+  const lands = () => [...document.querySelectorAll('#humanZones .zone')].find(el => el.querySelector('h4').textContent.startsWith('Lands'));
+  expect(lands().querySelector('.n').textContent).toBe('3');
+  expect(lands().querySelectorAll('.tapped')).toHaveLength(2);
+  expect(lands().textContent).toContain('Dryad Arbor');
+  expect(lands().textContent).not.toContain('Sol Ring');
+  $('#sayInput').value = '  I sacrifice an Island and lose two life.  ';
   $('#sayForm').dispatchEvent(new Event('submit', { cancelable: true }));
   await vi.waitFor(() => expect($('#humanLife').textContent).toBe('38'));
-  expect(messages).toEqual(['I lose two life.']);
+  expect(lands().querySelector('.n').textContent).toBe('2');
+  expect(messages).toEqual(['I sacrifice an Island and lose two life.']);
 });

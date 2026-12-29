@@ -32,6 +32,7 @@ function emptySide(extra = {}) {
     graveyard: [],
     exile: [],
     command: [],
+    enduringStory: false,
     commanderCasts: {},
     commanderDamageTaken: {},
     ...extra,
@@ -150,7 +151,30 @@ export class Game {
     return arr.slice(0, 60).map((c) => `${c.id} ${c.name}`).join(', ');
   }
 
+  // A story belongs to the player, even after the qualifying board is gone.
+  // Also recognize an already qualifying board when opening an older save.
+  hasStory(side) {
+    const player = this.s[side];
+    if (player.enduringStory) return true;
+    if (player.battlefield.length < 3) return false;
+    let count = 0;
+    let storied = false;
+    for (const c of player.battlefield) {
+      const type = c.token ? c.tokenText || '' : this.cards?.typeLine(c.name)?.split('//')[0] || '';
+      const artifactToken = c.token && /^(?:treasure|food|clue|blood|map|powerstone|gold|junk)(?: token)?$/i.test(c.name);
+      if (artifactToken || /\b(?:legendary|artifact|saga)\b/i.test(type)) count++;
+      const text = c.token ? type : this.cards?.oracle?.(c.name)?.split('//')[0] || '';
+      if (/^storied\b/im.test(text) || (!c.token && this.cards?.keywords?.(c.name)?.some(k => /^storied$/i.test(k)))) storied = true;
+      if (storied && count >= 3) {
+        player.enduringStory = true;
+        return true;
+      }
+    }
+    return false;
+  }
+
   take(side, zone, ref) {
+    if (zone === 'battlefield') this.hasStory(side);
     if (!ALL_ZONES.includes(zone)) throw new Error(`Unknown zone "${zone}". Zones: ${ALL_ZONES.join(', ')}`);
     const arr = this.s[side][zone];
     const i = this.indexOf(arr, ref);
@@ -189,6 +213,7 @@ export class Game {
     const arr = this.s[side][zone];
     if (zone === 'library' && position === 'top') arr.unshift(c);
     else arr.push(c);
+    if (zone === 'battlefield') this.hasStory(side);
     return zone === 'command' && card.commander ? `${c.name} went to the command zone.` : '';
   }
 
@@ -466,9 +491,11 @@ export class Game {
       if (Object.keys(ctr).length) c.counters = ctr;
       else delete c.counters;
       const pt = this.currentPT(c);
+      const host = k === 'hone' && c.attachedTo && this.attachKind(c) === 'equipment' ? this.byId(c.attachedTo)?.card : null;
+      const equippedSize = host && this.currentPT(host);
       if (where === 'agent') this.spotlight(c, 'added counters to'); // show it in the viewer
       const sizeChanged = k === '+1/+1' || k === '-1/-1';
-      return `${c.name} (${c.id}): ${countersText(c.counters) || 'no counters'}${pt && sizeChanged ? `, now ${pt}` : ''}`;
+      return `${c.name} (${c.id}): ${countersText(c.counters) || 'no counters'}${pt && sizeChanged ? `, now ${pt}` : ''}${equippedSize ? `; ${host.name} is now ${equippedSize}` : ''}`;
     });
     return this.log(sides.length === 1 && sides[0] === 'human' ? 'player' : 'agent', `counters: ${done.join('; ')}`);
   }
@@ -509,14 +536,19 @@ export class Game {
   // each", activated abilities) aren't counted.
   staticEffects() {
     // Remembered until a permanent enters, leaves, changes sides or gets a new note.
-    const key = ['agent', 'human'].map((sd) => this.s[sd].battlefield.map((c) => `${c.id}:${c.note || ''}`).join(',')).join('|');
+    const key = ['agent', 'human'].map(sd => {
+      const board = this.s[sd].battlefield.map(c => `${c.id}:${c.note || ''}`).join(',');
+      return `${this.s[sd].enduringStory}:${board}`;
+    }).join('|');
     if (this.fx?.key === key) return this.fx.list;
     const out = [];
     for (const side of ['agent', 'human']) {
+      this.hasStory(side);
       for (const src of this.s[side].battlefield) {
         const text = src.token ? src.tokenText || '' : this.cards?.oracle?.(src.name) || '';
         for (const raw of text.replace(/\([^)]*\)/g, '').split(/\n|(?<=\.)\s+/)) {
-          const line = raw.trim().replace(/\.$/, '');
+          let line = raw.trim().replace(/\.$/, '');
+          if (this.s[side].enduringStory) line = line.replace(/^as long as you have an enduring story,\s*/i, '');
           if (!line || /[:{]|until end of turn|as long as|for each|whenever|^when\b|^at\b|\bif\b|\bwhere\b|\bequipped\b|\benchanted\b|\btarget\b|\battacking\b|\bblocking\b|\b(?:un)?tapped\b/i.test(line)) continue;
           const m = line.match(/^(?:(?:each|all) )?(other )?(.+?) (?:(you control|your opponents control) )?(?:gets? ([+-]\d+)\/([+-]\d+)(?: and (?:has|have) (.+))?|(?:has|have) (.+))$/i);
           if (!m || /\b(?:and|or)\b/i.test(m[2])) continue;
@@ -605,7 +637,7 @@ export class Game {
     for (const a of this.attachmentsOf(card)) {
       let [p, t] = [0, 0];
       // Each hone counter on an Equipment gives +1/+0: a rule of the counter, not card text.
-      if (this.attachKind(a) !== 'aura' && a.counters?.hone) p += a.counters.hone;
+      if (this.attachKind(a) === 'equipment' && a.counters?.hone) p += a.counters.hone;
       const text = a.token ? a.tokenText || '' : this.cards?.oracle?.(a.name) || this.cards?.text(a.name) || '';
       for (const line of text.split(/\n|(?<=\.)\s+/)) {
         const m = line.match(/^(?:equipped|enchanted) creature (?:gets ([+-]\d+)\/([+-]\d+)(?!\s+for each))?(?:\s*and)?(?:\s*has ([^.(]+))?/i);
@@ -1193,7 +1225,7 @@ export class Game {
       const ids = [];
       const n = Math.max(1, Math.min(count, 50));
       for (let i = 0; i < n; i++) {
-        const c = this.mk(name, 'p', token ? { token: true } : {});
+        const c = this.mk(name, 'p', token ? { token: true, tokenText: note || name } : {});
         this.place('human', 'battlefield', c, { tapped });
         if (note) h.battlefield[h.battlefield.length - 1].note = note;
         ids.push(c.id);
@@ -1220,9 +1252,13 @@ export class Game {
     throw new Error('action must be add, remove, or update.');
   }
 
-  playerInfo({ hand_count, drew, discarded, graveyard_add, exile_add, note }) {
+  playerInfo({ hand_count, drew, discarded, graveyard_add, exile_add, note, enduring_story }) {
     const h = this.s.human;
     const out = [];
+    if (enduring_story === true) {
+      h.enduringStory = true;
+      out.push('enduring story for the rest of the game');
+    }
     if (drew) {
       this.joinedHand(null, Math.trunc(drew));
       out.push(`drew ${drew}`);
@@ -1294,13 +1330,13 @@ export class Game {
     const recent = s.log.slice(-14).map((l) => `  R${roundOf(l.turn)} ${l.who === 'agent' ? 'opponent' : l.who}: ${l.text}`).join('\n') || '  (nothing yet)';
     return [
       `Round ${roundOf(s.turn)} — ${whose}`,
-      `${s.playerName.toUpperCase()} (the player you're coaching): life ${h.life}${h.poison ? ` | poison ${h.poison}/10` : ''} | commander tax: ${tax('human')}`,
+      `${s.playerName.toUpperCase()} (the player you're coaching): life ${h.life}${this.hasStory('human') ? ' | enduring story' : ''}${h.poison ? ` | poison ${h.poison}/10` : ''} | commander tax: ${tax('human')}`,
       `  Hand (private, shown only to you):\n${hand}`,
       this.zoneBlock('Command zone', h.command),
       this.zoneBlock('Battlefield', h.battlefield, { sick: true }),
       this.manaLine('human'),
       this.zoneBlock('Graveyard', h.graveyard, { namesOnly: true }),
-      `OPPONENT (${a.deckName}): life ${a.life}${a.poison ? ` | poison ${a.poison}/10` : ''} | hand ${a.hand.length} cards (hidden) | library ${a.library.length} | commander tax: ${tax('agent')}`,
+      `OPPONENT (${a.deckName}): life ${a.life}${this.hasStory('agent') ? ' | enduring story' : ''}${a.poison ? ` | poison ${a.poison}/10` : ''} | hand ${a.hand.length} cards (hidden) | library ${a.library.length} | commander tax: ${tax('agent')}`,
       this.zoneBlock('Command zone', a.command),
       this.zoneBlock('Battlefield', a.battlefield, { sick: true }),
       this.manaLine('agent'),
@@ -1396,14 +1432,14 @@ export class Game {
     const recent = s.log.slice(-14).map((l) => `  R${roundOf(l.turn)} ${who(l.who)}: ${l.text}`).join('\n') || '  (nothing yet)';
     return [
       `Round ${roundOf(s.turn)} — ${whose}${s.active === 'agent' ? ` — land drop ${s.landPlayed ? 'USED' : 'available'}` : ''}${s.bottomOwed ? ` — you still owe ${s.bottomOwed} card(s) to the bottom (mulligan)` : ''}${s.over ? ` — GAME OVER (winner: ${s.winner === 'agent' ? 'you' : s.winner})` : ''}`,
-      `YOU (the Opponent, ${a.deckName}): life ${a.life}${a.poison ? ` | poison ${a.poison}/10` : ''} | hand ${a.hand.length} | library ${a.library.length} | commander tax: ${tax('agent')} | commander damage taken: ${cmdDmg('agent')}`,
+      `YOU (the Opponent, ${a.deckName}): life ${a.life}${this.hasStory('agent') ? ' | enduring story' : ''}${a.poison ? ` | poison ${a.poison}/10` : ''} | hand ${a.hand.length} | library ${a.library.length} | commander tax: ${tax('agent')} | commander damage taken: ${cmdDmg('agent')}`,
       this.zoneBlock('Command zone', a.command),
       this.zoneBlock('Battlefield', a.battlefield, { sick: true }),
       this.manaLine('agent'),
       this.zoneBlock('Hand (hidden from the player)', a.hand),
       this.zoneBlock('Graveyard', a.graveyard, { namesOnly: true }),
       this.zoneBlock('Exile', a.exile, { namesOnly: true }),
-      `${s.playerName.toUpperCase()} (paper cards, as reported): life ${h.life}${h.poison ? ` | poison ${h.poison}/10` : ''} | hand ${h.handCount ?? '?'} | commander tax: ${tax('human')} | commander damage taken: ${cmdDmg('human')}`,
+      `${s.playerName.toUpperCase()} (paper cards, as reported): life ${h.life}${this.hasStory('human') ? ' | enduring story' : ''}${h.poison ? ` | poison ${h.poison}/10` : ''} | hand ${h.handCount ?? '?'} | commander tax: ${tax('human')} | commander damage taken: ${cmdDmg('human')}`,
       this.zoneBlock('Command zone', h.command),
       this.zoneBlock('Battlefield', h.battlefield, { sick: true }),
       this.manaLine('human'),
@@ -1438,10 +1474,12 @@ export class Game {
       sick: this.isSick(c),
       text: c.token ? c.tokenText : this.cards?.text(c.name, 400),
       type: this.cards?.typeLine(c.name) || '',
+      isLand: this.isLand(c),
       image: c.token ? null : this.cards?.image(c.name) || null,
     });
     const side = (x, isAgent) => ({
       deckName: x.deckName,
+      enduringStory: this.hasStory(isAgent ? 'agent' : 'human'),
       life: x.life,
       poison: x.poison || 0,
       handCount: isAgent ? x.hand.length : x.handCount,

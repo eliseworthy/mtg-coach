@@ -180,9 +180,10 @@ export const TOOLS = [
     tapped: bool('Tapped state.'),
     note: str('Anything else worth noting. Not counters (add_counters) or equipment and auras (attach).'),
     count: num('For add: how many copies (tokens).'),
-    token: bool('For add: it is a token.'),
+    token: bool('For add: it is a token. Include its base power/toughness, types and abilities in note.'),
   }, ['action']),
   tool('player_info', "Record other public information about the player: extra draws, discards, their exact hand size, cards in their graveyard/exile that didn't come from the battlefield or a spell they cast (mill), or a free-form note. Their normal draw each turn, lands they play and spells they cast from hand are counted automatically.", {
+    enduring_story: bool('Set true if the player confirms they already earned an enduring story earlier. Storied alone is insufficient.'),
     drew: num('Extra cards they drew (not their normal draw for the turn, which is counted already).'),
     discarded: list('Cards they discarded from their hand.'),
     hand_count: num('Their exact hand size, only to correct the count.'),
@@ -210,9 +211,27 @@ export const TOOLS = [
 // Every tool call ends with a state-based check on attachments: an Aura whose
 // permanent left goes to the graveyard, Equipment falls off and stays.
 export async function runTool(ctx, name, input) {
-  const result = await dispatch(ctx, name, input);
+  const sides = ['human', 'agent'].filter(side => ctx.game?.s?.[side]?.battlefield && !ctx.game.s[side].enduringStory);
+  let result = await dispatch(ctx, name, input);
+  for (const side of sides) {
+    const board = ctx.game.s[side];
+    if (!board.enduringStory || typeof result !== 'string') continue;
+    const sizes = board.battlefield.flatMap(card => {
+      const size = ctx.game.currentPT(card);
+      return size ? [`${card.name} (${card.id}) ${size}`] : [];
+    });
+    result += ` ${side === 'human' ? 'The player has' : 'You have'} an enduring story for the rest of the game.`;
+    if (sizes.length) result += ` Current sizes: ${sizes.join(', ')}.`;
+  }
   const settled = ctx.game?.settleAttachments?.() || '';
   return settled && typeof result === 'string' ? `${result} ${settled}` : result;
+}
+
+// Keep the printed spelling in saved games so future Oracle and stat lookups
+// still work when a player types an unaccented name (Fili → Fíli).
+async function printedName(cards, input) {
+  const card = await cards.lookup(input);
+  return card?.name && card.name.localeCompare(input, 'en', { sensitivity: 'base' }) === 0 ? card.name : input;
 }
 
 // After a spell resolves onto the battlefield, attach it (an Aura) to its target.
@@ -283,16 +302,16 @@ async function dispatch({ game, cards, rules, profile }, name, input) {
     case 'commander_damage':
       return g.commanderDamage(input.to, input.commander, input.amount, { lifeAlreadyChanged: !!input.life_already_changed });
     case 'player_permanent': {
-      if (input.action === 'add' && input.name) await cards.lookup(input.name);
-      const result = g.playerPermanent(input);
-      const text = input.action === 'add' ? cards.text(input.name) : '';
+      const name = input.action === 'add' && input.name && !input.token ? await printedName(cards, input.name) : input.name;
+      const result = g.playerPermanent({ ...input, name });
+      const text = input.action === 'add' && !input.token ? cards.text(name) : '';
       return text ? `${result.replace(/\.$/, '')}. Oracle: ${text}` : result;
     }
     case 'player_cast': {
-      await cards.lookup(input.card);
-      let result = g.playerCast(input.card, { from: input.from, tap: input.tap, x: input.x, cost: input.cost, free: input.free, targets: input.targets, resolvesTo: input.resolves_to, note: input.note });
-      if (input.attach_to) result += attachResolved(g, 'human', input.card, input.attach_to);
-      const text = cards.text(input.card);
+      const name = await printedName(cards, input.card);
+      let result = g.playerCast(name, { from: input.from, tap: input.tap, x: input.x, cost: input.cost, free: input.free, targets: input.targets, resolvesTo: input.resolves_to, note: input.note });
+      if (input.attach_to) result += attachResolved(g, 'human', name, input.attach_to);
+      const text = cards.text(name);
       return text ? `${result} Oracle: ${text}` : result;
     }
     case 'player_pay':

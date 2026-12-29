@@ -1,6 +1,7 @@
 // The private coach: one model call per question, with the player's hand and
 // the public table. It has its own short history (s.coachMessages), separate
 // from the opponent's (s.messages), so the opponent never sees the hand.
+import { reference } from './rule-topics.js';
 import { coachSystem } from './prompts.js';
 import { prepareMessages } from './agent.js';
 
@@ -20,18 +21,6 @@ function recent(msgs) {
 
 const REF = /\n*<rules_reference>[\s\S]*?<\/rules_reference>/g;
 
-// The rules most relevant to a question the player asked (Pinecone, or keyword
-// search). Empty for "what should I do?" or when no rules are available.
-async function rulesFor(rules, question) {
-  if (!rules || !question) return '';
-  try {
-    const found = await rules.search(question, 4);
-    return rules.lastSource ? `\n\n<rules_reference>\n${found}\n</rules_reference>` : '';
-  } catch {
-    return '';
-  }
-}
-
 // rulesQuery: what the player actually typed or said, to look up rules for.
 export async function askCoach({ game, profile, llm, rules }, question, { rulesQuery } = {}) {
   const s = game.s;
@@ -42,7 +31,7 @@ export async function askCoach({ game, profile, llm, rules }, question, { rulesQ
   for (const m of s.coachMessages) {
     if (m.role === 'user') for (const b of m.content) if (b.type === 'text') b.text = b.text.replace(REF, '');
   }
-  const ref = await rulesFor(rules, rulesQuery?.trim());
+  const ref = await reference(rules, game, rulesQuery ?? question ?? '');
   // Only commit a complete question/answer pair after the provider succeeds.
   const questionMessage = {
     role: 'user',

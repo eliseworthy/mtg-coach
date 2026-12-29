@@ -8,11 +8,20 @@
 //   • On Cloudflare the text lives in R2: pass { read() → text|null,
 //     write(text) } instead of a file path.
 import fs from 'node:fs';
+import { ruleTopics } from './rule-topics.js';
 import { dataPath } from './store.js';
 import { downloadRules, fetchRulesText } from './rules-download.js';
 
 const clip = (t, n = 700) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 const RULE_NUMBER = /^\s*\d{3}(?:\.\d+[a-z]?)?\.?\s*$/i;
+
+// Prefer the governing subrules over incidental mentions in examples.
+// Only use IDs present in the installed edition.
+const anchors = new Map([
+  ['ward', '702.21a'], ['storied', '702.195a'], ['enduring story', '702.195a'],
+  ['hone', '122.1j'], ['commander damage', '903.10a'], ['trample', '702.19b'],
+  ['deathtouch', '702.2c'], ['lifelink', '702.15b'], ['toxic', '702.164a'],
+]);
 
 const STOP = new Set('a an and are as at be by can do does for from how i if in is it of on or the to what when with you your my me does do this that'.split(' '));
 
@@ -24,6 +33,7 @@ export class Rules {
     this.entries = [];
     this.lastSource = null;
     this.warned = false;
+    this.results = new Map();
     if (this.file) this.load();
   }
 
@@ -95,8 +105,12 @@ export class Rules {
   // The first search loads the rules from storage, or downloads them if
   // they aren't stored yet.
   async ensure() {
-    if (this.loaded || this.tried) return;
-    this.tried = true;
+    if (this.loaded || Date.now() < this.retryAfter) return;
+    this.loading ??= this.loadSource().finally(() => { this.loading = null; });
+    await this.loading;
+  }
+
+  async loadSource() {
     try {
       if (this.source) {
         const stored = await this.source.read();
@@ -111,6 +125,7 @@ export class Rules {
       await downloadRules();
       this.load();
     } catch (e) {
+      this.retryAfter = Date.now() + 60000;
       console.error(`[rules] couldn't load the Comprehensive Rules: ${e.message}`);
     }
   }
@@ -119,10 +134,19 @@ export class Rules {
   async search(query, k = 5) {
     const q = String(query || '').trim();
     if (!q) return 'Empty query.';
-    await this.ensure();
-    if (this.pinecone && !RULE_NUMBER.test(q)) {
+    const safe = ruleTopics(q).slice(0, 4).join(' ');
+    if (this.pinecone && safe && !RULE_NUMBER.test(q)) {
       try {
-        const hits = await this.pinecone.search(q, k);
+        const key = k + ':' + safe;
+        const cached = this.results.get(key);
+        let hits = cached?.until > Date.now() ? cached.hits : null;
+        if (!hits) {
+          hits = await this.pinecone.search(safe, k);
+          if (hits.length) {
+            if (this.results.size >= 100) this.results.delete(this.results.keys().next().value);
+            this.results.set(key, { hits, until: Date.now() + 300000 });
+          }
+        }
         if (hits.length) {
           this.lastSource = 'pinecone';
           return hits.map((h) => clip(h.text)).join('\n\n');
@@ -132,6 +156,7 @@ export class Rules {
         this.warned = true;
       }
     }
+    await this.ensure();
     this.lastSource = this.loaded ? 'keywords' : null;
     return this.keywordSearch(q, k);
   }
@@ -140,13 +165,23 @@ export class Rules {
     if (!this.loaded) {
       return "The Comprehensive Rules couldn't be loaded (no data/rules.txt, and the download failed). Answer from your own rules knowledge, and tell the player you're not 100% sure.";
     }
+    if (RULE_NUMBER.test(query)) {
+      const id = query.trim().toLowerCase().replace(/\.$/, '');
+      const exact = this.entries.find(e => e.id === id);
+      if (exact && /[a-z]$/.test(id)) return clip(`${exact.id} ${exact.text}`);
+    }
     const terms = String(query)
       .toLowerCase()
       .split(/[^a-z0-9+/'-]+/)
       .filter((w) => w.length > 1 && !STOP.has(w));
     if (!terms.length) return 'Empty query.';
+    const preferred = new Set(ruleTopics(query).map(topic => anchors.get(topic)).filter(Boolean));
     const scored = [];
     for (const e of this.entries) {
+      if (preferred.has(e.id)) {
+        scored.push({ e, score: 1000 });
+        continue;
+      }
       const hay = `${e.id} ${e.text}`.toLowerCase();
       let score = 0;
       let hits = 0;

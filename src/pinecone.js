@@ -55,14 +55,14 @@ export function makePinecone() {
   }
 
   // Index management (Pinecone's control plane).
-  const control = async (path, init) => request(`${(await resolve()).base}${path}`, init);
+  const control = async (path, init, timeout) => request(`${(await resolve()).base}${path}`, init, timeout);
 
   // Reads and writes inside the index. Through the connector that's
   // /indexes/<name>/<path>; with a direct key, the index's own host.
   async function data(path, init, timeout) {
     const p = await resolve();
     if (!p.direct) return request(`${p.base}/indexes/${encodeURIComponent(INDEX())}${path}`, init, timeout);
-    host ||= (await control(`/indexes/${encodeURIComponent(INDEX())}`)).host;
+    host ||= (await control(`/indexes/${encodeURIComponent(INDEX())}`, {}, timeout)).host;
     return request(`https://${host}${path}`, init, timeout);
   }
 
@@ -119,7 +119,7 @@ export function makePinecone() {
       const json = await data(`/records/namespaces/${NAMESPACE}/search`, {
         method: 'POST',
         body: JSON.stringify({ query: { inputs: { text: String(query) }, top_k: k }, fields: ['text', 'rule'] }),
-      });
+      }, 2500);
       return hitsOf(json);
     },
   };
