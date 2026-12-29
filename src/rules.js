@@ -148,8 +148,20 @@ export class Rules {
           }
         }
         if (hits.length) {
+          // Similarity can rank all hits under just one of two interacting
+          // mechanics. Reserve space for the governing subrules in that case.
+          const ids = new Set(ruleTopics(safe).map(t => anchors.get(t)).filter(Boolean));
+          const pinned = [];
+          if (ids.size > 1) {
+            await this.ensure();
+            for (const id of ids) {
+              const local = this.entries.find(e => e.id === id);
+              if (local) pinned.push({ rule: id, text: `${id} ${local.text}` });
+            }
+          }
           this.lastSource = 'pinecone';
-          return hits.map((h) => clip(h.text)).join('\n\n');
+          const other = hits.filter(hit => !pinned.some(p => p.rule === hit.rule));
+          return [...pinned, ...other].slice(0, k).map(h => clip(h.text)).join('\n\n');
         }
       } catch (e) {
         if (!this.warned) console.error(`[rules] Pinecone search failed, using keyword search: ${e.message.slice(0, 200)}`);

@@ -81,3 +81,12 @@ test('empty semantic results fall back to local rules and exact numbers stay loc
   expect(await rules.search('702.21a')).toContain('702.21a');
   expect(search).toHaveBeenCalledOnce();
 });
+
+test('combined mechanics keep both governing subrules even when semantic ranking misses them', async () => {
+  const { rules, search } = fixture();
+  rules.parse('702.2c Deathtouch counts for lethal assignment.\n702.19b Trample assigns excess damage.');
+  search.mockResolvedValue([{ rule: '702.2a', text: '702.2a Deathtouch is static.' }]);
+  const answer = await rules.search('deathtouch trample', 2);
+  expect(answer).toContain('702.2c');
+  expect(answer).toContain('702.19b');
+});
