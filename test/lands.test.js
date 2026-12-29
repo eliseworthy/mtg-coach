@@ -27,7 +27,7 @@ test.each([
   await play(text);
   expect(game.s.human.battlefield.map(c => c.name)).toEqual([name]);
   expect(game.s.human.handCount).toBe(6);
-  if (name === 'Shore Leave Planet') expect(game.s.human.battlefield[0].tapped).toBe(true);
+  if (name === 'Shore Leave Planet' || name === 'Choked Estuary') expect(game.s.human.battlefield[0].tapped).toBe(true);
 });
 
 test('a matching tool call does not double count a land or reduce the hand twice', async () => {

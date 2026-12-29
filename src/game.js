@@ -185,7 +185,26 @@ export class Game {
   }
 
   // Put a card into a zone. Returns a note if something special happened.
-  place(side, zone, card, { keepZone = false, position = 'top', tapped = false } = {}) {
+  // Evaluate entry conditions before the permanent joins the new battlefield.
+  entersTapped(side, card) {
+    if (card.hiddenName) return false;
+    const text = card.token ? card.tokenText : this.cards?.oracle?.(card.name);
+    for (let line of (text || '').split('\n//\n')[0].split('\n')) {
+      if (/if you don't, this land enters (?:the battlefield )?tapped\./i.test(line)) return true;
+      if (line.startsWith(card.name + ' ')) line = 'This permanent' + line.slice(card.name.length);
+      const match = line.match(/^This (?:land|artifact|permanent|creature|enchantment) enters (?:the battlefield )?tapped(?: unless you control an? (\w+) or an? (\w+))?\./i);
+      if (!match) continue;
+      if (!match[1]) return true;
+      const types = match.slice(1).map(t => t.toLowerCase());
+      return !this.s[side].battlefield.some(c => {
+        const subtypes = this.cards?.typeLine(c.name)?.split('//')[0].split('—')[1]?.trim().split(/\s+/);
+        return types.some(t => subtypes?.includes(t) || c.name.toLowerCase() === t);
+      });
+    }
+    return false;
+  }
+
+  place(side, zone, card, { keepZone = false, position = 'top', tapped } = {}) {
     const c = { ...card };
     if (zone !== 'battlefield' && c.hiddenName) {
       c.name = c.hiddenName;
@@ -207,7 +226,7 @@ export class Game {
       return `${c.name} went back to ${this.s.playerName}'s hand (${this.s.human.handCount} cards now).`;
     }
     if (zone === 'battlefield') {
-      c.tapped = !!tapped;
+      c.tapped = tapped ?? this.entersTapped(side, c);
       c.enteredTurn = this.s.turn;
     } else {
       delete c.tapped;
@@ -382,7 +401,7 @@ export class Game {
     return `${this.s.playerName}'s turn (round ${roundOf(this.s.turn)}). Their recorded permanents were untapped${held}, and they drew for the turn (${this.s.human.handCount} cards in hand). If something says they skip their draw, fix it with player_info.`;
   }
 
-  playLand(ref, { tapped = false, extra = false } = {}) {
+  playLand(ref, { tapped, extra = false } = {}) {
     if (this.s.active !== 'agent') throw new Error("You can only play lands on your own turn.");
     if (this.s.landPlayed && !extra) throw new Error('You already played a land this turn. Pass extra=true only if a card lets you play an additional land.');
     const i = this.indexOf(this.s.agent.hand, ref);
@@ -391,7 +410,7 @@ export class Game {
     this.place('agent', 'battlefield', c, { tapped });
     this.s.landPlayed = true;
     this.spotlight(c, 'played');
-    return this.log('agent', `played ${c.name} (${c.id})${tapped ? ', tapped' : ''}`);
+    return this.log('agent', `played ${c.name} (${c.id})${this.s.agent.battlefield.at(-1).tapped ? ', tapped' : ''}`);
   }
 
   tapSources(refs = []) {
@@ -487,7 +506,7 @@ export class Game {
     return [this.log('agent', `activated ${card.name}${description ? `: ${description}` : ''}`), warnings.join('; ')].filter(Boolean).join(' ');
   }
 
-  moveCard(ref, to, { keepZone = false, from, position = 'top', tapped = false, side = 'agent' } = {}) {
+  moveCard(ref, to, { keepZone = false, from, position = 'top', tapped, side = 'agent' } = {}) {
     side = this.side(side);
     from = from || this.locate(side, ref);
     if (!from) throw new Error(`Can't find "${ref}" in ${SIDE_NAME[side]} public zones. To move a card out of the library, pass from="library".`);
@@ -561,7 +580,10 @@ export class Game {
       if (!where) throw new Error(`"${ref}" isn't on ${side ? SIDE_NAME[this.side(side)] : 'either'} battlefield.`);
       const c = this.s[where].battlefield[this.indexOf(this.s[where].battlefield, ref)];
       const ctr = { ...(c.counters || {}) };
-      ctr[k] = (ctr[k] || 0) + n;
+      const extra = k === '+1/+1' && n > 0 && this.isCreature(c)
+        ? this.s[where].battlefield.filter(source => source.name === 'Hardened Scales').length
+        : 0;
+      ctr[k] = (ctr[k] || 0) + n + extra;
       const cancel = Math.min(ctr['+1/+1'] || 0, ctr['-1/-1'] || 0);
       if (cancel > 0) {
         ctr['+1/+1'] -= cancel;
@@ -575,7 +597,7 @@ export class Game {
       const equippedSize = host && this.currentPT(host);
       if (where === 'agent') this.spotlight(c, 'added counters to'); // show it in the viewer
       const sizeChanged = k === '+1/+1' || k === '-1/-1';
-      return `${c.name} (${c.id}): ${countersText(c.counters) || 'no counters'}${pt && sizeChanged ? `, now ${pt}` : ''}${equippedSize ? `; ${host.name} is now ${equippedSize}` : ''}`;
+      return `${c.name} (${c.id}): ${countersText(c.counters) || 'no counters'}${extra ? ` (includes +${extra} from Hardened Scales)` : ''}${pt && sizeChanged ? `, now ${pt}` : ''}${equippedSize ? `; ${host.name} is now ${equippedSize}` : ''}`;
     });
     return this.log(sides.length === 1 && sides[0] === 'human' ? 'player' : 'agent', `counters: ${done.join('; ')}`);
   }
@@ -863,7 +885,7 @@ export class Game {
     return this.log('agent', `created ${made.length} ${name} token(s): ${made.join(', ')}`);
   }
 
-  searchLibrary(name, to = 'hand', { tapped = false } = {}) {
+  searchLibrary(name, to = 'hand', { tapped } = {}) {
     const lib = this.s.agent.library;
     const i = this.indexOf(lib, name);
     if (i < 0) {

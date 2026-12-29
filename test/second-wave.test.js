@@ -111,3 +111,38 @@ test('repeating an exile cast requires a second real card',()=>{
   cast();
   expect(h.battlefield).toHaveLength(2);
 });
+
+test('printed tapped entry applies to lands, spells and returns, never simple control changes',()=>{
+  const {g,a,h}=setup();
+  g.cards.put({name:'Temple',type_line:'Land',oracle_text:'This land enters tapped.'});
+  g.cards.put({name:'Sphere',type_line:'Artifact',oracle_text:'This artifact enters tapped.\n{T}: Add one mana of any color.'});
+  a.hand.push(g.mk('Temple'));
+  g.playLand('Temple');
+  expect(a.battlefield[0].tapped).toBe(true);
+  g.playerCast('Sphere',{free:true});
+  const id=h.battlefield[0].id;
+  expect(h.battlefield[0].tapped).toBe(true);
+  expect(()=>g.playerPay('{U}')).toThrow();
+  g.setTapped([id],false,'player');
+  g.changeControl(id,'agent');
+  expect(g.byId(id).card.tapped).toBe(false);
+  g.moveCard(id,'exile');
+  g.moveCard(id,'battlefield',{from:'exile',side:'player'});
+  expect(g.byId(id).card.tapped).toBe(true);
+});
+
+test('Scales applies once per positive event to creatures its controller controls',()=>{
+  const {g,put}=setup();
+  put('Hardened Scales','','Enchantment');
+  const own=put('Llanowar Elves');
+  const other=put('Llanowar Elves',null,null,'agent');
+  const rock=put('Sol Ring');
+  g.addCounters([own.id,other.id,rock.id],'+1/+1',3);
+  expect([own,other,rock].map(c=>c.counters['+1/+1'])).toEqual([4,3,3]);
+  g.addCounters(own.id,'+1/+1',-2);
+  g.addCounters(own.id,'charge',1);
+  expect(own.counters).toEqual({'+1/+1':2,charge:1});
+  put('Hardened Scales','','Enchantment');
+  g.addCounters(own.id,'+1/+1',1);
+  expect(own.counters['+1/+1']).toBe(5);
+});

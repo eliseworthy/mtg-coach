@@ -116,20 +116,6 @@ export function splitVoices(text) {
   return out;
 }
 
-// Check lands look at the battlefield before the new land enters.
-// Leave optional reveals and other choices to the player and opponent.
-function entersTapped(game, oracle) {
-  const check = oracle.match(/enters (?:the battlefield )?tapped unless you control an? (\w+) or an? (\w+)\./i);
-  if (check) {
-    const types = check.slice(1).map(type => type.toLowerCase());
-    return !game.s.human.battlefield.some(c => {
-      const subtypes = game.cards.typeLine(c.name)?.split('//')[0].split('—')[1]?.trim().split(/\s+/);
-      return types.some(type => subtypes?.includes(type) || c.name.toLowerCase() === type);
-    });
-  }
-  return /\benters (?:the battlefield )?tapped\./i.test(oracle);
-}
-
 // Resolve only explicit, present-tense land plays. Other sources, corrections,
 // questions and uncertain names still go through the normal tool conversation.
 function recordLandPlay(game, text) {
@@ -148,7 +134,7 @@ function recordLandPlay(game, text) {
   if (name.toLowerCase() !== raw.toLowerCase() || !game.isLand({ name })) return null;
 
   const explicit = Boolean(play[2]);
-  const tapped = explicit ? play[2].toLowerCase() === 'tapped' : entersTapped(game, card?.oracle_text || '');
+  const tapped = explicit ? play[2].toLowerCase() === 'tapped' : undefined;
   game.playerPermanent({ action: 'add', name, from: 'hand', tapped });
   const land = s.human.battlefield.at(-1);
   return { id: land.id, name, explicit };

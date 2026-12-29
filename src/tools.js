@@ -71,7 +71,7 @@ export const TOOLS = [
     tapped: bool('true = tap, false = untap.'),
     side: { type: 'string', enum: ['you', 'player'] },
   }, ['cards', 'tapped']),
-  tool('add_counters', 'Put counters on permanents (yours or the player\'s), or remove them with a negative amount. Use it for every +1/+1, -1/-1, loyalty, shield, oil, hone or other counter; +1/+1 and -1/-1 cancel out automatically, and each hone counter on an Equipment gives the equipped creature +1/+0. Counters stay on a card until it leaves the battlefield, including when Equipment moves to another creature.', {
+  tool('add_counters', 'Pass the base amount per event. Hardened Scales is applied automatically. Put counters on permanents (yours or the player\'s), or remove them with a negative amount. Use it for every +1/+1, -1/-1, loyalty, shield, oil, hone or other counter; +1/+1 and -1/-1 cancel out automatically, and each hone counter on an Equipment gives the equipped creature +1/+0. Counters stay on a card until it leaves the battlefield, including when Equipment moves to another creature.', {
     cards: { type: 'array', items: { type: 'string' }, description: 'Card ids, e.g. ["c12"], or several for "each creature you control".' },
     kind: str('"+1/+1", "-1/-1", "loyalty", "shield", "oil", …'),
     amount: num('How many on each card. Negative removes. Default 1.'),
