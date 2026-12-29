@@ -32,6 +32,9 @@ export const TOOLS = [
     extra: bool('True only if a card lets you play an additional land this turn.'),
   }, ['card']),
   tool('cast_spell', 'Cast a spell. Moves it from hand (or command zone for your commander; tax is tracked automatically) to where it resolves. Tap the mana sources you pay with.', {
+    cost: str('Adjusted mana cost in braces only for alternative costs or reductions. Explain in note.'),
+    free: bool('Only if an effect waives the mana cost. Tax still applies.'),
+    x: num('Chosen X value.'),
     card: str('Card id or exact name.'),
     from: zone('Where you cast it from. Default: hand, then command zone.'),
     tap: list('Ids of lands/mana rocks/dorks you tap to pay for it.'),
@@ -285,7 +288,7 @@ async function dispatch({ game, cards, rules, profile }, name, input) {
     case 'play_land':
       return g.playLand(input.card, { tapped: input.tapped, extra: input.extra });
     case 'cast_spell': {
-      const result = g.castSpell(input.card, { from: input.from, tap: input.tap, targets: input.targets, resolvesTo: input.resolves_to, note: input.note });
+      const result = g.castSpell(input.card, { cost: input.cost, free: input.free, x: input.x, from: input.from, tap: input.tap, targets: input.targets, resolvesTo: input.resolves_to, note: input.note });
       return input.attach_to ? result + attachResolved(g, 'agent', input.card, input.attach_to) : result;
     }
     case 'attach':

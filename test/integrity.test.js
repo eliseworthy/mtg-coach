@@ -40,3 +40,22 @@ test.each(['graveyard','exile'])('returning a tracked land consumes one copy fro
   expect(g.s.human.battlefield[0].id).toBe(id);
   expect(g.s.human.handCount).toBe(7);
 });
+
+test('opponent pays for spells and cannot cast lands',()=>{
+  const {game:g}=setup();
+  g.s.agent.hand.push(g.mk('Sol Ring'));
+  expect(()=>g.castSpell('Sol Ring')).toThrow(/pay/);
+  expect(()=>g.castSpell('Island')).toThrow(/land/);
+  g.playLand('Island');
+  g.castSpell('Sol Ring');
+  expect(g.s.agent.battlefield[0].tapped).toBe(true);
+});
+
+test('snow payment needs a snow source',()=>{
+  const {game:g}=setup();
+  g.playerPermanent({action:'add',name:'Island'});
+  expect(()=>g.playerPay('{S}')).toThrow();
+  g.playerPermanent({action:'add',name:'Snow-Covered Island'});
+  g.playerPay('{S}');
+  expect(g.s.human.battlefield.map(c=>c.tapped)).toEqual([false,true]);
+});

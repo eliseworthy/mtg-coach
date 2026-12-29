@@ -134,7 +134,8 @@ await test('turn structure, land drops, summoning sickness, commander tax', () =
   assert.equal(a.battlefield.find((c) => c.id === elf).tapped, true);
 
   // Sorcery goes to the graveyard; commander tax tracked for the agent too.
-  g.castSpell('Cultivate', { tap: [f1] });
+  for (let i = 0; i < 5; i++) g.place('agent', 'battlefield', g.mk('Forest'));
+  g.castSpell('Cultivate');
   assert.ok(a.graveyard.find((c) => c.name === 'Cultivate'));
   g.castSpell('Omnath, Locus of Mana');
   g.moveCard('Omnath', 'graveyard');
@@ -766,7 +767,7 @@ await test("the Opponent's instants are kept for the player to see", () => {
   const g = Game.create({ agentDeck, humanDeck, playerName: 'Cooper', firstPlayer: 'human' }, cards);
   const a = g.s.agent;
   a.hand.push(a.library.splice(a.library.findIndex((c) => c.name === 'Cultivate'), 1)[0]);
-  const out = g.castSpell('Cultivate');
+  const out = g.castSpell('Cultivate', { free: true, note: 'cast by an effect' });
   assert.match(out, /Tell Cooper you cast Cultivate/, "on the player's turn, say it out loud");
   const v = g.publicView();
   assert.equal(v.agent.recentSpells.length, 1);

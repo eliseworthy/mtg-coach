@@ -230,13 +230,17 @@ export class Game {
   }
 
   isSick(card) {
-    if (card.enteredTurn !== this.s.turn || !this.isCreature(card)) return false;
+    const controller = this.s.agent.battlefield.includes(card) ? 'agent' : 'human';
+    const lastStart = this.s.turn - (this.s.active === controller ? 0 : 1);
+    if (card.enteredTurn == null || card.enteredTurn < lastStart || !this.isCreature(card)) return false;
     return !this.hasKeyword(card, 'haste');
   }
 
   // A keyword the card has printed, in its note, or from what's attached to it.
   hasKeyword(card, word) {
-    const text = card.token ? card.tokenText || '' : this.cards?.text(card.name) || '';
+    const text = card.token ? card.tokenText || '' : (this.cards?.oracle(card.name) || '')
+      .split('\n').filter(line => !/:|\b(?:gain|gains|have|has|with|loses)\b/i.test(line)).join(' ');
+    if (card.counters?.[word] > 0) return true;
     const re = new RegExp(`\\b${word}\\b`, 'i');
     return re.test(`${text} ${card.note || ''}`) || [...this.attachmentBonus(card).keywords, ...this.staticBonus(card).keywords].some((k) => re.test(k));
   }
@@ -373,11 +377,22 @@ export class Game {
     return notes;
   }
 
-  castSpell(ref, { from, tap = [], resolvesTo, targets, note } = {}) {
+  castSpell(ref, { from, tap = [], cost, free = false, x, resolvesTo, targets, note } = {}) {
     const a = this.s.agent;
     from = from || this.locate('agent', ref, ['hand', 'command', 'graveyard', 'exile']);
     if (!from) throw new Error(`Can't find "${ref}" to cast. Hand: ${this.describeZone('agent', 'hand')}`);
-    const warnings = this.tapSources(tap);
+    const source = a[from];
+    const candidate = source?.[this.indexOf(source || [], ref)];
+    if (!candidate) throw new Error("Can't find spell in " + from);
+    if (this.isLand(candidate)) throw new Error('A land must be played, not cast.');
+    const printed = this.printedCost(candidate.name);
+    if (!free && cost === undefined && !printed) throw new Error('No known mana cost. Look up the card or specify an alternative payment.');
+    const payment = this.payForPlayer(free ? '{0}' : cost ?? printed, {
+      side: 'agent', tap, x, what: candidate.name,
+      tax: from === 'command' ? this.commanderTax('agent', candidate.name) : 0,
+    });
+    const warnings = payment.notes;
+    if (payment.tapped) warnings.unshift('Tapped ' + payment.tapped);
     const card = this.take('agent', from, ref);
     let tax = '';
     if (from === 'command') {
@@ -443,19 +458,28 @@ export class Game {
 
   attack(attackers = [], { target = 'player' } = {}) {
     if (this.s.active !== 'agent') throw new Error('You can only attack on your turn.');
+    const seen = new Set();
     const names = attackers.map((r) => {
       const arr = this.s.agent.battlefield;
       const i = this.indexOf(arr, r);
       if (i < 0) throw new Error(`"${r}" isn't on your battlefield.`);
       const c = arr[i];
-      if (!c.token && !this.isCreature(c) && this.cards?.isType(c.name, 'creature') === false) throw new Error(`${c.name} isn't a creature (if it's animated, say so with set_card_note first, e.g. "animated: 3/3 creature").`);
+      if (seen.has(c.id)) throw new Error('Duplicate attacker.');
+      seen.add(c.id);
+      const text = c.token ? c.tokenText : this.cards?.oracle(c.name);
+      if ((this.hasKeyword(c,'defender') && !/as though .*didn.t have defender/i.test(c.note || '')) ||
+          /^(?:this creature|~|[^.]+?) can.t attack(?: or block)?\./im.test(text || ''))
+        throw new Error(c.name + " can't attack.");
+      if (!this.isCreature(c) && (c.token || this.cards?.isType(c.name, 'creature') === false)) throw new Error(`${c.name} can't attack because it isn't a creature (if it's animated, say so with set_card_note first, e.g. "animated: 3/3 creature").`);
       if (c.tapped) throw new Error(`${c.name} is tapped and can't attack.`);
       if (this.isSick(c)) throw new Error(`${c.name} came in this turn and doesn't have haste.`);
       const stop = this.attachmentBonus(c).cantAttack;
       if (stop) throw new Error(`${c.name} can't attack: ${stop} is attached to it.`);
-      if (!this.hasKeyword(c, 'vigilance')) c.tapped = true;
+
       return `${c.name} (${c.id})`;
     });
+    for (const c of this.s.agent.battlefield)
+      if (seen.has(c.id) && !this.hasKeyword(c, 'vigilance')) c.tapped = true;
     return this.log('agent', `attacked ${target} with ${names.join(', ')}`) + ' Now ask the player how they block, and wait for the answer before assigning damage.';
   }
 
@@ -696,6 +720,9 @@ export class Game {
     if (host.card.id === att.id) throw new Error(`${att.name} can't be attached to itself.`);
     if (kind === 'equipment' && !this.isCreature(host.card)) throw new Error(`${host.card.name} isn't a creature, so it can't be equipped.`);
 
+    if (!free && this.hasKeyword(host.card, 'shroud')) throw new Error('Shroud prevents targeting.');
+    if (kind === 'equipment' && this.hasKeyword(host.card, 'protection from artifacts'))
+      throw new Error('Protection from artifacts prevents equipment.');
     let paid = '';
     const notes = [];
     if (kind === 'equipment' && !free) {
@@ -705,7 +732,7 @@ export class Game {
       if (cost && !/^\{0\}$/.test(cost)) {
         if (mine) {
           if (!tap?.length) throw new Error(`Equip ${att.name} costs ${cost}: list the sources you tap in "tap".`);
-          notes.push(...this.tapSources(tap));
+          notes.push(...this.payForPlayer(cost, {tap, side, what: att.name}).notes);
           paid = ` for ${cost}`;
         } else {
           const r = this.payForPlayer(cost, { tap, what: `equip ${att.name}` });
@@ -1082,6 +1109,8 @@ export class Game {
         options = options.filter((o) => o.tap === false);
         if (!options.length) continue;
       }
+      if (/^snow-covered /i.test(c.name) || /\bsnow\b/i.test(this.cards?.typeLine(c.name) || ''))
+        options = options.map(o => ({...o, units:o.units.map(unit => [...unit, 'S'])}));
       out.sources.push({ id: c.id, name: c.name, options, creature, stays: !!this.doesntUntap(c) });
     }
     return out;
@@ -1106,22 +1135,24 @@ export class Game {
 
   // The player pays `costStr`: pick their sources (or use the ones they
   // named), tap them, or throw an error that says what's missing.
-  payForPlayer(costStr, { tap, x, tax = 0, what = 'that', exclude = [] } = {}) {
-    const h = this.s.human;
-    const who = this.s.playerName;
+  payForPlayer(costStr, { side = 'human', tap, x, tax = 0, what = 'that', exclude = [] } = {}) {
+    const h = this.s[side];
+    const who = side === 'human' ? this.s.playerName : 'Opponent';
+    if (costStr === '' || (costStr && !/^(?:\{[^{}]+\}\s*)+$/.test(costStr))) throw new Error('Use mana symbols like {2}{G}.');
+    if (x != null && (!Number.isSafeInteger(x) || x < 0)) throw new Error('Invalid X.');
     const cost = parseCost(costStr);
     if (cost.x && (x === undefined || x === null)) throw new Error(`${what} has X in its cost (${costStr}). Ask ${who} what X is, then pass x.`);
     let only = null;
     if (tap?.length) {
       only = tap.map((ref) => {
         const i = this.indexOf(h.battlefield, ref);
-        if (i < 0) throw new Error(`"${ref}" isn't on ${who}'s battlefield in your record. It has: ${this.describeZone('human', 'battlefield')}`);
+        if (i < 0) throw new Error(`"${ref}" isn't on ${who}'s battlefield in your record. It has: ${this.describeZone(side, 'battlefield')}`);
         const c = h.battlefield[i];
         if (c.tapped) throw new Error(`${c.name} (${c.id}) is already tapped in your record. If that's wrong, untap it with player_permanent update, then try again.`);
         return c.id;
       });
     }
-    const pool = this.manaSources('human', { exclude, only });
+    const pool = this.manaSources(side, { exclude, only });
     const plan = planPayment(cost, pool.sources, { x: x || 0, tax });
     const full = `${costStr || '{0}'}${tax ? ` plus {${tax}} commander tax` : ''}${cost.x ? ` with X=${x}` : ''}`;
     if (!plan.ok) {
@@ -1137,14 +1168,14 @@ export class Game {
     for (const t of plan.taps) {
       const i = h.battlefield.findIndex((c) => c.id === t.id);
       if (t.sacrifice) {
-        const gone = this.place('human', 'graveyard', h.battlefield.splice(i, 1)[0]);
+        const gone = this.place(side, 'graveyard', h.battlefield.splice(i, 1)[0]);
         notes.push(gone || `${t.name} was sacrificed`);
       } else h.battlefield[i].tapped = true;
       if (t.pain) notes.push(`${t.name} deals 1 damage to them for colored mana`);
       if (t.caveat) notes.push(`assumed ${t.name}'s mana works for this (${t.caveat})`);
     }
     if (plan.life) {
-      this.changeLife('player', -plan.life, 'paid Phyrexian mana with life');
+      this.changeLife(side, -plan.life, 'paid Phyrexian mana with life');
       notes.push(`paid ${plan.life} life for Phyrexian mana`);
     }
     if (plan.floating) notes.push(`${plan.floating} mana left over`);
@@ -1183,8 +1214,8 @@ export class Game {
     const tax = card?.commander ? this.commanderTax('human', card.name) : 0;
     let paid = 'without paying its mana cost';
     let notes = [];
-    if (!free) {
-      const r = this.payForPlayer(cost ?? printed, { tap, x, tax, what: cardName });
+    if (!free || tax) {
+      const r = this.payForPlayer(free ? '{0}' : cost ?? printed, { tap, x, tax, what: cardName });
       paid = r.tapped ? `paid ${r.full}: tapped ${r.tapped}` : `paid ${r.full}`;
       notes = r.notes;
     }

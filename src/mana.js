@@ -15,7 +15,7 @@ export function parseCost(text) {
     const s = raw.toUpperCase();
     if (/^\d+$/.test(s)) cost.generic += Number(s);
     else if (s === 'X' || s === 'Y' || s === 'Z') cost.x += 1;
-    else if (s === 'S') cost.generic += 1; // snow: close enough
+    else if (s === 'S') cost.pips.push({ colors: ['S'] });
     else {
       const parts = s.split('/');
       const colors = parts.filter((p) => WUBRG.includes(p) || p === 'C');
