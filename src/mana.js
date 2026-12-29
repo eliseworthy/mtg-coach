@@ -80,6 +80,11 @@ function addClause(clause, ctx, card) {
     .filter((a) => a.length);
   if (!alts.length) return [];
   if (forEach) {
+    const tribal = c.match(/^\{([WUBRGC])\} for each (\w+) you control$/i);
+    if (tribal && ctx.countCreatures && /^(elf|goblin|sliver|merfolk|druid)$/i.test(tribal[2])) {
+      const count = ctx.countCreatures(tribal[2]);
+      return count ? [{units: Array.from({length: count}, () => [tribal[1]])}] : [];
+    }
     // "{C} for each charge counter" (Everflowing Chalice) is countable; the rest vary.
     if (/charge counter/i.test(c) && counters) return [{ units: Array.from({ length: counters }, () => [...alts[0]]) }];
     return [{ units: [alts[0]], caveat: 'makes a varying amount' }];

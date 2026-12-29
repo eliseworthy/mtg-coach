@@ -56,3 +56,42 @@ test.each(['Giada, Font of Hope','Cavern of Souls'])('%s cannot fund a white ins
   g.playerCast('Angel');
   expect(c.tapped).toBe(true);
 });
+
+test('Archdruid counts tapped Elves and itself, only on its own side',()=>{
+  const {g,put,define}=setup();
+  define('Elvish Archdruid','Creature — Elf Druid','{1}{G}{G}','{T}: Add {G} for each Elf you control.');
+  const source=put('Elvish Archdruid');
+  put('Llanowar Elves').tapped=true;
+  put('Llanowar Elves','agent');
+  expect(()=>g.playerPay('{G}{G}{G}',{tap:[source.id]})).toThrow();
+  g.playerPay('{G}{G}',{tap:[source.id]});
+});
+
+test('tribal reductions preserve colored costs and explicit overrides',()=>{
+  const {g,put,define}=setup();
+  define('Goblin Warchief','Creature — Goblin Warrior','{1}{R}{R}','Goblin spells you cast cost {1} less to cast.');
+  define('Goblin Matron','Creature — Goblin','{2}{R}');
+  define('Mountain','Basic Land — Mountain');
+  put('Goblin Warchief');
+  put('Forest');
+  put('Forest');
+  expect(()=>g.playerCast('Goblin Matron')).toThrow();
+  put('Mountain');
+  expect(()=>g.playerCast('Goblin Matron',{cost:'{3}{R}'})).toThrow();
+  g.playerCast('Goblin Matron');
+  expect(g.s.human.battlefield.filter(c=>c.tapped)).toHaveLength(2);
+});
+
+test('Ur-Dragon discounts other Dragons only while in command or on the battlefield',()=>{
+  const {g,a,put,define}=setup(['The Ur-Dragon']);
+  define('The Ur-Dragon','Legendary Creature — Dragon Avatar','{4}{W}{U}{B}{R}{G}');
+  define('Dragon','Creature — Dragon','{3}{G}');
+  for(let i=0;i<3;i++)put('Forest','agent');
+  a.hand.push(g.mk('Dragon'));
+  const id=a.command[0].id;
+  g.moveCard(id,'exile',{keepZone:true});
+  expect(()=>g.castSpell('Dragon')).toThrow();
+  g.moveCard(id,'command');
+  g.castSpell('Dragon');
+  expect(a.battlefield.at(-1).name).toBe('Dragon');
+});

@@ -442,9 +442,11 @@ export class Game {
     if (!free && cost === undefined && !printed) throw new Error('No known mana cost. Look up the card or specify an alternative payment.');
     const payment = this.payForPlayer(free ? '{0}' : cost ?? printed, {
       side: 'agent', tap, x, spell: morph ? '' : candidate.name, what: candidate.name,
+      discount: cost === undefined ? this.spellDiscount('agent', candidate.name, candidate.id) : 0,
       tax: from === 'command' ? this.commanderTax('agent', candidate.name) : 0,
     });
     const warnings = payment.notes;
+    if (payment.reduction) warnings.push('Adjusted cost ' + payment.full);
     if (payment.tapped) warnings.unshift('Tapped ' + payment.tapped);
     const card = this.take('agent', from, ref);
     let tax = '';
@@ -1245,6 +1247,7 @@ export class Game {
       c.name === 'Gemhide Sliver' || (owner === side && c.name === 'Manaweft Sliver')));
     const ctx = {
       tron,
+      countCreatures: type => board.filter(c => this.isCreature(c) && this.hasSubtype(c, type)).length,
       cards: this.cards,
       identity: this.commanderColors(side),
       // Exotic Orchard: whatever the other side's lands could make.
@@ -1313,9 +1316,27 @@ export class Game {
     return face ? face.mana_cost || '' : String(c.mana_cost || '').split(' // ')[0];
   }
 
+  spellDiscount(side, spell, spellId) {
+    if (!spell) return 0;
+    const cast = {name: spell};
+    const {battlefield, command} = this.s[side];
+    let discount = 0;
+    for (const source of [...battlefield, ...command]) {
+      if (source.id === spellId) continue;
+      if (source.name === 'The Ur-Dragon' && this.hasSubtype(cast, 'Dragon')) discount++;
+      if (command.includes(source)) continue;
+      const text = source.token ? source.tokenText : this.cards?.oracle?.(source.name);
+      for (const m of (text || '').matchAll(/^([a-z-]+) spells you cast cost \{(\d+)\} less to cast\./gim)) {
+        if (/^(artifact|creature|enchantment|instant|sorcery|planeswalker|colorless|legendary|noncreature|nonartifact)$/i.test(m[1])) continue;
+        if (this.hasSubtype(cast, m[1])) discount += Number(m[2]);
+      }
+    }
+    return discount;
+  }
+
   // The player pays `costStr`: pick their sources (or use the ones they
   // named), tap them, or throw an error that says what's missing.
-  payForPlayer(costStr, { side = 'human', tap, x, tax = 0, spell = '', what = 'that', exclude = [] } = {}) {
+  payForPlayer(costStr, { side = 'human', tap, x, tax = 0, spell = '', discount = 0, what = 'that', exclude = [] } = {}) {
     const h = this.s[side];
     const who = side === 'human' ? this.s.playerName : 'Opponent';
     if (costStr === '' || (costStr && !/^(?:\{[^{}]+\}\s*)+$/.test(costStr))) throw new Error('Use mana symbols like {2}{G}.');
@@ -1333,8 +1354,9 @@ export class Game {
       });
     }
     const pool = this.manaSources(side, { exclude, only, spell });
-    const plan = planPayment(cost, pool.sources, { x: x || 0, tax });
-    const full = `${costStr || '{0}'}${tax ? ` plus {${tax}} commander tax` : ''}${cost.x ? ` with X=${x}` : ''}`;
+    const reduction = Math.min(discount, cost.generic + tax + cost.x * (x || 0));
+    const plan = planPayment(cost, pool.sources, { x: x || 0, tax: tax - reduction });
+    const full = `${costStr || '{0}'}${tax ? ` plus {${tax}} commander tax` : ''}${cost.x ? ` with X=${x}` : ''}${reduction ? ` less {${reduction}}` : ''}`;
     if (!plan.ok) {
       const have = pool.sources.length ? pool.sources.map(sourceSummary).join(', ') : 'none';
       const scope = only ? 'The sources they named make' : 'Their untapped mana in your record';
@@ -1363,7 +1385,7 @@ export class Game {
     }
     if (plan.floating) notes.push(`${plan.floating} mana left over`);
     const tapped = plan.taps.map((t) => `${t.name} ${t.mana}`).join(', ');
-    return { tapped, notes, full };
+    return { tapped, notes, full, reduction };
   }
 
   // The player casts a spell: pay for it, then put it where it goes.
@@ -1406,7 +1428,8 @@ export class Game {
     let paid = 'without paying its mana cost';
     let notes = [];
     if (!free || tax) {
-      const r = this.payForPlayer(free ? '{0}' : cost ?? printed, { tap, x, tax, spell: morph ? '' : cardName, what: morph ? 'face-down creature' : cardName });
+      const discount = cost === undefined ? this.spellDiscount('human', cardName, card?.id) : 0;
+      const r = this.payForPlayer(free ? '{0}' : cost ?? printed, { tap, x, tax, discount, spell: morph ? '' : cardName, what: morph ? 'face-down creature' : cardName });
       paid = r.tapped ? `paid ${r.full}: tapped ${r.tapped}` : `paid ${r.full}`;
       notes = r.notes;
     }
