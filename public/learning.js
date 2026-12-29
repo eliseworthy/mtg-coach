@@ -10,6 +10,7 @@ export const KEYWORDS = {
   'first strike': 'Deals its combat damage first, so it can kill an attacker or blocker before that creature hits back.',
   'double strike': 'Deals combat damage twice: once first, and again with regular damage.',
   trample: 'When it attacks, damage beyond what kills its blockers goes through to the player.',
+  storied: "Once you control three or more historic permanents with a storied permanent in play, you have an enduring story for the rest of the game.",
   vigilance: "Attacking doesn't tap it, so it can still block.",
   menace: "Can't be blocked except by two or more creatures.",
   lifelink: 'Damage it deals also gains its controller that much life.',
@@ -99,7 +100,11 @@ function keywordsOf(card, lines) {
     keywordLines.add(line);
     names.forEach((n, i) => found.has(n) || found.set(n, ps[i]));
   }
-  if (card.token || !(card.keywords || []).length) {
+  for (const part of card.grantedKeywords || []) {
+    const name = keywordName(part, Object.keys(KEYWORDS));
+    if (name) found.set(name, part);
+  }
+  if (card.token || (!card.type && /^\d+\/\d+ /.test(card.oracle))) {
     const text = lines.join(' ').toLowerCase();
     for (const k of Object.keys(KEYWORDS)) if (!found.has(k) && new RegExp(`\\b${k}\\b`).test(text)) found.set(k, k);
   }

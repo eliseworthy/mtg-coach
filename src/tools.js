@@ -43,6 +43,9 @@ export const TOOLS = [
     note: str('Anything worth logging (X value, modes chosen, kicker).'),
     attach_to: str('For an Aura: the permanent it enchants (id or name). It gets attached as it resolves.'),
   }, ['card']),
+  tool('turn_face_up', 'Turn your face-down creature face up, preserving attachments and counters.', {
+    card: str('Permanent ID.'), cost: str('Mana cost to turn up, or {0} for a free effect.'), tap: list('Sources to tap.'),
+  }, ['card','cost']),
   tool('activate_ability', 'Activate an ability of one of your cards (including mana abilities if they matter, equip, loot, sacrifice outlets).', {
     card: str('Card id or name.'),
     tap_self: bool('The cost includes {T} for this card.'),
@@ -54,6 +57,7 @@ export const TOOLS = [
     target: str('Who/what is attacked (default: the player; or a planeswalker id).'),
   }, ['attackers']),
   tool('move_card', 'Move a card between zones for anything else: creature dies, sacrifice, bounce, exile, reanimate, discard, mill. Works on the player\'s recorded cards too with side="player".', {
+    keep_zone: bool('True if the owner chooses to leave the commander in its destination instead of command.'),
     card: str('Card id or name.'),
     to: zone('Destination zone.'),
     from: zone('Where it is now (needed if it is in your library).'),
@@ -121,7 +125,7 @@ export const TOOLS = [
   tool('shuffle_library', 'Shuffle your library.'),
 
   // --- both players ---
-  tool('combat_damage', "Record combat damage to a player, once per combat after blocks: list every creature that dealt damage to them and how much. Use it both when your attackers hit the player and when the player's attackers hit you. It lowers their life, gives poison counters instead for infect (and adds toxic's poison), and counts commander damage on its own (21 from one commander is lethal), so never call change_life or commander_damage for the same damage.", {
+  tool('combat_damage', "Record combat damage to a player, once per damage step after blocks, including separate first strike and regular hits: list every creature that dealt damage to them and how much. Use it both when your attackers hit the player and when the player's attackers hit you. It applies lifelink automatically for these hits, lowers their life, gives poison counters instead for infect (and adds toxic's poison), and counts commander damage on its own (21 from one commander is lethal), so never call change_life or commander_damage for the same damage.", {
     to: { type: 'string', enum: ['you', 'player'], description: 'Who took the damage.' },
     hits: {
       type: 'array',
@@ -295,12 +299,13 @@ async function dispatch({ game, cards, rules, profile }, name, input) {
       return g.attach(input.card, input.to, { side: input.side, tap: input.tap, free: input.free });
     case 'unattach':
       return g.unattach(input.card, { side: input.side });
+    case 'turn_face_up': return g.turnFaceUp(input.card, input);
     case 'activate_ability':
       return g.activate(input.card, { tapSelf: input.tap_self, tap: input.tap, description: input.description });
     case 'attack':
       return g.attack(input.attackers, { target: input.target });
     case 'move_card':
-      return g.moveCard(input.card, input.to, { from: input.from, position: input.position, tapped: input.tapped, side: input.side });
+      return g.moveCard(input.card, input.to, { keepZone: input.keep_zone, from: input.from, position: input.position, tapped: input.tapped, side: input.side });
     case 'set_tapped':
       return g.setTapped(input.cards, input.tapped, input.side);
     case 'add_counters':

@@ -59,3 +59,24 @@ test('snow payment needs a snow source',()=>{
   g.playerPay('{S}');
   expect(g.s.human.battlefield.map(c=>c.tapped)).toEqual([false,true]);
 });
+
+test('face-down cards conceal identity through reload and reveal in place',async()=>{
+  const {game:g,call}=setup();
+  g.s.agent.hand.push(g.mk('Chromeshell Crab'));
+  await call('cast_spell',{card:'Chromeshell Crab',free:true,note:'face down'});
+  const saved=new Game(JSON.parse(JSON.stringify(g.s)),g.cards);
+  const c=saved.s.agent.battlefield[0];
+  expect(JSON.stringify(saved.publicView())).not.toContain('Chromeshell Crab');
+  expect(saved.coachSnapshot()).not.toContain('Chromeshell Crab');
+  expect(saved.agentSnapshot()).toContain('Chromeshell Crab');
+  expect(saved.currentPT(c)).toBe('2/2');
+  saved.turnFaceUp(c.id,{cost:'{0}'});
+  expect(c.name).toBe('Chromeshell Crab');
+});
+
+test('lifelink stacks with toxic damage but multiple lifelinks only gain once',()=>{
+  const {game:g}=setup();
+  g.createTokens({name:'Bat',text:'Creature lifelink, lifelink, toxic 1, toxic 2'});
+  g.combatDamage('player',[{source:g.s.agent.battlefield[0].id,amount:2}]);
+  expect([g.s.agent.life,g.s.human.life,g.s.human.poison]).toEqual([42,38,3]);
+});

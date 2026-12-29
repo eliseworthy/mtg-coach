@@ -121,9 +121,10 @@ await test('turn structure, land drops, summoning sickness, commander tax', () =
   assert.throws(() => g.endTurn(), /isn't your turn/);
 
   // Player's turn: they cast their commander, then it comes back and gets taxed.
-  assert.match(g.playerPermanent({ action: 'add', name: 'Talrand, Sky Summoner' }), /cast commander/);
+  assert.match(g.playerCast('Talrand, Sky Summoner', {free:true}), /cast Talrand/);
   assert.match(g.playerPermanent({ action: 'remove', name: 'Talrand' }), /command zone/);
-  assert.match(g.playerPermanent({ action: 'add', name: 'Talrand, Sky Summoner' }), /paid 2 tax/);
+  assert.match(g.playerPermanent({ action: 'add', name: 'Talrand, Sky Summoner', from:'command' }), /without casting/);
+  assert.equal(g.commanderTax('human', 'Talrand, Sky Summoner'), 2);
 
   // Agent turn 3: untap + draw, elf is no longer sick.
   const before = a.hand.length;
