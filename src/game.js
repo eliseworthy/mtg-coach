@@ -1154,11 +1154,16 @@ export class Game {
   // What a side could tap for mana right now: [{ id, name, options, creature }].
   manaSources(side, { exclude = [], only = null } = {}) {
     const other = side === 'human' ? 'agent' : 'human';
+    const board = this.s[side].battlefield;
+    const tron = ['Mine', 'Tower', 'Power Plant'].every(part => board.some(c => c.name === "Urza's " + part));
+    const grants = ['agent', 'human'].flatMap(owner => this.s[owner].battlefield.filter(c =>
+      c.name === 'Gemhide Sliver' || (owner === side && c.name === 'Manaweft Sliver')));
     const ctx = {
+      tron,
       cards: this.cards,
       identity: this.commanderColors(side),
       // Exotic Orchard: whatever the other side's lands could make.
-      opponentColors: () => [...new Set(this.s[other].battlefield.filter((c) => this.isLand(c)).flatMap((c) => (manaOptions(c, { cards: this.cards }) || []).flatMap((o) => o.units.flat())))].filter((c) => c !== 'C'),
+      opponentColors: () => [...new Set(this.s[other].battlefield.filter((c) => this.isLand(c)).flatMap((c) => (manaOptions(c, { cards: this.cards, identity: this.commanderColors(other) }) || []).flatMap((o) => o.units.flat())))].filter((c) => c !== 'C'),
     };
     const out = { sources: [], unknown: [], tapped: 0 };
     for (const c of this.s[side].battlefield) {
@@ -1172,8 +1177,11 @@ export class Game {
           continue;
         }
       }
-      if (!options.length) continue;
       const creature = this.isCreature(c);
+      if (grants.length && creature && /\b(?:sliver|changeling)\b/i.test(c.token ? c.tokenText : this.cards?.typeLine(c.name) + ' ' + (this.cards?.oracle(c.name)?.match(/^changeling\b/im)?.[0] || '')))
+        options.push({units:[['W','U','B','R','G']], tap:true});
+      options = options.filter(o => !o.life || o.life <= this.s[side].life);
+      if (!options.length) continue;
       // Tapped, or a creature that just arrived: only abilities without {T} still work.
       if (c.tapped || (creature && this.isSick(c))) {
         if (c.tapped) out.tapped++;
@@ -1184,6 +1192,7 @@ export class Game {
         options = options.map(o => ({...o, units:o.units.map(unit => [...unit, 'S'])}));
       out.sources.push({ id: c.id, name: c.name, options, creature, stays: !!this.doesntUntap(c) });
     }
+    if (!out.sources.some(s => s.options.some(o => !o.input))) out.sources = [];
     return out;
   }
 
@@ -1191,7 +1200,7 @@ export class Game {
   manaLine(side) {
     const pool = this.manaSources(side);
     if (!pool.sources.length && !pool.tapped) return null;
-    const n = pool.sources.reduce((k, src) => k + Math.max(...src.options.map((o) => o.units.length)), 0);
+    const n = pool.sources.reduce((k, src) => k + Math.max(...src.options.map((o) => o.units.length - (o.input || 0))), 0);
     const list = pool.sources.map(sourceSummary).join(', ');
     return `  Untapped mana: ${n}${n ? ` — ${list}` : ''}${pool.tapped ? ` (${pool.tapped} source${pool.tapped > 1 ? 's' : ''} tapped)` : ''}`;
   }
@@ -1236,13 +1245,16 @@ export class Game {
       );
     }
     const notes = [];
+    const lifeCost = plan.life + plan.taps.reduce((sum,t) => sum + t.life, 0);
+    if (lifeCost > h.life) throw new Error(who + " can't pay " + lifeCost + ' life.');
     for (const t of plan.taps) {
       const i = h.battlefield.findIndex((c) => c.id === t.id);
       if (t.sacrifice) {
         const gone = this.place(side, 'graveyard', h.battlefield.splice(i, 1)[0]);
         notes.push(gone || `${t.name} was sacrificed`);
       } else h.battlefield[i].tapped = true;
-      if (t.pain) notes.push(`${t.name} deals 1 damage to them for colored mana`);
+      if (t.life) notes.push(this.changeLife(side, -t.life, 'life paid for ' + t.name));
+      if (t.pain) notes.push(this.changeLife(side, -t.pain, 'damage from ' + t.name));
       if (t.caveat) notes.push(`assumed ${t.name}'s mana works for this (${t.caveat})`);
     }
     if (plan.life) {
@@ -1621,7 +1633,7 @@ export class Game {
       hand: isAgent && reveal ? x.hand.map(pub) : undefined,
       openMana: (() => {
         const pool = this.manaSources(isAgent ? 'agent' : 'human');
-        return pool.sources.reduce((k, src) => k + Math.max(...src.options.map((o) => o.units.length)), 0);
+        return pool.sources.reduce((k, src) => k + Math.max(...src.options.map((o) => o.units.length - (o.input || 0))), 0);
       })(),
       recentSpells: isAgent
         ? (x.recentSpells || []).map((sp) => ({ ...sp, image: this.cards?.image(sp.name) || null, text: this.cards?.text(sp.name, 600) || '' }))

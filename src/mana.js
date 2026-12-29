@@ -62,7 +62,7 @@ function addClause(clause, ctx, card) {
     if (/opponent controls could produce/i.test(m[3])) {
       const theirs = ctx.opponentColors?.() || [];
       if (theirs.length) colors = theirs;
-      else caveat = "can only make colors the opponent's lands could make";
+      else return [];
     } else if (/land you control could produce/i.test(m[3])) {
       caveat = 'can only make what your other lands could make';
     }
@@ -95,7 +95,7 @@ function abilityCost(text) {
     const p = part.trim();
     if (/^\{T\}$/i.test(p)) out.tap = true;
     else if (/^(\{[^}]+\})+$/.test(p)) out.input += manaValue(parseCost(p));
-    else if (/^pay \d+ life$/i.test(p)) out.pain = true;
+    else if (/^pay \d+ life$/i.test(p)) out.life = Number(p.split(' ')[1]);
     else if (/^sacrifice (this|it\b|~)|^sacrifice [A-Z]/i.test(p) && !/sacrifice an? /i.test(p)) out.sacrifice = true;
     else if (/^remove an? .*counter/i.test(p)) out.caveat = 'needs a counter removed';
     else out.ok = false; // tap another creature, discard… not worth guessing
@@ -124,6 +124,8 @@ export function manaOptions(card, ctx = {}) {
     if (key === 'wastes') return [{ units: [['C']], tap: true }];
     return null; // we don't know this card
   }
+  if (ctx.tron && /^Urza's (Tower|Mine|Power Plant)$/i.test(name))
+    return [{ units: Array.from({ length: /Tower$/i.test(name) ? 3 : 2 }, () => ['C']), tap: true }];
   const options = [];
   for (const raw of text.split('\n')) {
     const line = raw.replace(/^\(|\)$/g, '').trim();
@@ -135,17 +137,12 @@ export function manaOptions(card, ctx = {}) {
     let caveat = cost.caveat;
     if (/spend this mana only/i.test(rest)) caveat = 'its mana can only be spent on certain things';
     else if (/activate only if/i.test(rest)) caveat = 'only works under a condition';
-    const pain = cost.pain || /deals \d+ damage to you/i.test(rest);
+    const pain = Number(rest.match(/deals (\d+) damage to you/i)?.[1] || 0);
     for (const alt of addClause(m[2], ctx, card)) {
-      let units = alt.units;
-      if (cost.input) {
-        // A filter ("{1}, {T}: Add {W}{U}", Signets) nets one mana of either color.
-        const net = units.length - cost.input;
-        if (net <= 0) continue; // "{5}, {T}: Add five mana" nets nothing
-        const colors = [...new Set(units.flat())];
-        units = Array.from({ length: net }, () => [...colors]);
-      }
-      options.push({ units, tap: cost.tap, sacrifice: cost.sacrifice, pain, caveat: caveat || alt.caveat || null });
+      // Signets consume one generic mana before producing their two colors.
+      if (cost.input && (cost.input !== 1 || alt.units.length < 2)) continue;
+      options.push({ units: alt.units, input: cost.input, tap: cost.tap, sacrifice: cost.sacrifice,
+        life: cost.life || 0, pain, caveat: caveat || alt.caveat || null });
     }
   }
   const typeLine = (db?.type_line || '').toLowerCase().split('//')[0];
@@ -184,7 +181,7 @@ function match(pips, units) {
 function optionScore(opt, src) {
   const colors = new Set(opt.units.flat().filter((c) => c !== 'C')).size;
   // A rock that doesn't untap (Mana Vault, Grim Monolith) is nearly as costly as a sacrifice.
-  return 1 + colors * 10 + (src.creature ? 25 : 0) + (src.stays ? 150 : 0) + (opt.sacrifice ? 200 : 0) + (opt.caveat ? 60 : 0) + (opt.pain ? 4 : 0);
+  return 1 + colors * 10 + (src.creature ? 25 : 0) + (src.stays ? 150 : 0) + (opt.sacrifice ? 200 : 0) + (opt.caveat ? 60 : 0) + (opt.pain ? 4 : 0) + (opt.life || 0) * 50;
 }
 const WASTE = 12; // mana left floating is worth avoiding about as much as tapping a land
 
@@ -196,7 +193,7 @@ function search(need, sources) {
   const list = sources
     .map((s) => ({ ...s, scored: s.options.map((o) => ({ ...o, score: optionScore(o, s) })).sort((a, b) => a.score - b.score) }))
     .filter((s) => s.scored.length);
-  const sig = list.map((s) => JSON.stringify([s.scored.map((o) => [o.units, o.score]), !!s.creature]));
+  const sig = list.map((s) => JSON.stringify([s.scored.map((o) => [o.units, o.score, o.input, o.life]), !!s.creature]));
   const firstOf = list.map((_, i) => sig.indexOf(sig[i]));
   const pays = (unit, pip) => pip.some((c) => unit.includes(c));
   const pips = need.pips
@@ -207,8 +204,9 @@ function search(need, sources) {
   let nodes = 0;
 
   // Generic: the cheapest set of unused sources making at least `g` mana.
-  const generic = (g) => {
-    const free = list.map((_, i) => i).filter((i) => !used.has(i));
+  const generic = (g, starter) => {
+    const free = list.map((_, i) => i).filter((i) => !used.has(i))
+      .sort((a,b) => Number(list[a].scored.every(o=>o.input)) - Number(list[b].scored.every(o=>o.input)));
     const dp = [new Array(g + 1).fill(Infinity)];
     dp[0][0] = 0;
     const how = [];
@@ -219,7 +217,8 @@ function search(need, sources) {
       for (let k = 0; k <= g; k++) {
         if (prev[k] === Infinity) continue;
         list[i].scored.forEach((o, oi) => {
-          const got = k + o.units.length;
+          if (o.input && !starter && !k) return;
+          const got = k + o.units.length - (o.input || 0);
           const to = Math.min(g, got);
           const cost = prev[k] + o.score + Math.max(0, got - g) * WASTE;
           if (cost < next[to]) {
@@ -248,11 +247,20 @@ function search(need, sources) {
     if (++nodes > 20000 || (best && score >= best.score)) return;
     if (p === pips.length) {
       let spare = 0;
-      for (const [i, u] of used) spare += list[i].scored[u.oi].units.length - u.paid.size;
-      const g = Math.max(0, need.generic - spare);
-      const rest = generic(g);
+      let filters = 0;
+      let starter = false;
+      for (const [i, u] of used) {
+        const opt = list[i].scored[u.oi];
+        const left = opt.units.length - u.paid.size;
+        if (opt.input) filters++;
+        else if (left) starter = true;
+        spare += left;
+      }
+      // A filter cannot feed itself, even if one output would be spare.
+      const g = Math.max(filters && !starter ? 1 : 0, need.generic + filters - spare);
+      const rest = generic(g, starter);
       if (!rest) return;
-      const total = score + rest.cost + Math.max(0, spare - need.generic) * WASTE;
+      const total = score + rest.cost + Math.max(0, spare - filters - need.generic) * WASTE;
       if (!best || total < best.score) best = { score: total, used: [...used].map(([i, u]) => ({ i, oi: u.oi, paid: new Map(u.paid) })), rest: rest.picks };
       return;
     }
@@ -308,7 +316,7 @@ export function planPayment(cost, sources, { x = 0, tax = 0 } = {}) {
     picks.sort((a, b) => sources.findIndex((s) => s.id === a.source.id) - sources.findIndex((s) => s.id === b.source.id));
     // What each tapped source made, for the log: the pip it paid, or for
     // generic its own kind of mana (Sol Ring → {C}{C}).
-    let genericLeft = need.generic;
+    let genericLeft = need.generic + picks.reduce((n,p) => n + (p.option.input || 0), 0);
     let floating = 0;
     const taps = picks.map((p) => {
       const syms = [];
@@ -319,7 +327,7 @@ export function planPayment(cost, sources, { x = 0, tax = 0 } = {}) {
           syms.push(`{${unit.includes('C') ? 'C' : unit[0]}}`);
         } else floating++;
       });
-      return { id: p.source.id, name: p.source.name, mana: syms.join(''), sacrifice: !!p.option.sacrifice, pain: !!p.option.pain, caveat: p.option.caveat };
+      return { id: p.source.id, name: p.source.name, mana: syms.join(''), sacrifice: !!p.option.sacrifice, pain: p.option.pain || 0, life: p.option.life || 0, caveat: p.option.caveat };
     });
     return { ok: true, taps, floating, life };
   }
@@ -329,7 +337,7 @@ export function planPayment(cost, sources, { x = 0, tax = 0 } = {}) {
 // Why it can't be paid, in words: too little mana, or not the right colors.
 function shortfall(cost, sources, generic) {
   const usable = sources.filter((s) => s.options.length);
-  const most = usable.reduce((n, s) => n + Math.max(...s.options.map((o) => o.units.length)), 0);
+  const most = usable.reduce((n, s) => n + Math.max(...s.options.map((o) => o.units.length - (o.input || 0))), 0);
   const needed = cost.pips.length + generic;
   if (most < needed) return { reason: `that's ${needed} mana and they have ${most} untapped`, needed, available: most };
   const anyUnit = usable.map((s) => [...new Set(s.options.flatMap((o) => o.units.flat()))]);
