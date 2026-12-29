@@ -1,3 +1,4 @@
+import { checkHit } from './combat.js';
 // The game engine. It is the source of truth for the AGENT's cards (library,
 // hand, battlefield, ...) so the model can't "forget" its hand or draw a card
 // it doesn't have. The PLAYER's side is paper cards on the table; the engine
@@ -175,12 +176,17 @@ export class Game {
     return false;
   }
 
-  take(side, zone, ref) {
+  take(side, zone, ref, { controlChange = false } = {}) {
     if (zone === 'battlefield') this.hasStory(side);
     if (!ALL_ZONES.includes(zone)) throw new Error(`Unknown zone "${zone}". Zones: ${ALL_ZONES.join(', ')}`);
     const arr = this.s[side][zone];
     const i = this.indexOf(arr, ref);
     if (i < 0) throw new Error(`No card "${ref}" in ${SIDE_NAME[side]} ${zone}. It has: ${this.describeZone(side, zone)}`);
+    if (zone === 'battlefield') {
+      if (!controlChange) delete arr[i].markedDamage;
+      if (this.s.combat) this.s.combat.removed.push(arr[i].id);
+      if (!controlChange) for (const spell of this.s.stack || []) if (spell.target === arr[i].id) spell.lost = true;
+    }
     return arr.splice(i, 1)[0];
   }
 
@@ -396,6 +402,8 @@ export class Game {
   }
 
   expireTurn() {
+    delete this.s.combat;
+    for (const side of ['agent','human']) for (const card of this.s[side].battlefield) delete card.markedDamage;
     for (const c of [...this.s.agent.battlefield, ...this.s.human.battlefield]) {
       if (/until end of turn/i.test(c.note || ''))
         c.note = c.note.split(';').filter(part => !/until end of turn/i.test(part)).join(';').trim() || undefined;
@@ -460,7 +468,7 @@ export class Game {
     return notes;
   }
 
-  castSpell(ref, { from, tap = [], cost, free = false, x, resolvesTo, targets, note } = {}) {
+  castSpell(ref, { from, tap = [], cost, free = false, x, resolvesTo, targets, note, stage } = {}) {
     const a = this.s.agent;
     from = from || this.locate('agent', ref, ['hand', 'command', 'graveyard', 'exile']);
     if (!from) throw new Error(`Can't find "${ref}" to cast. Hand: ${this.describeZone('agent', 'hand')}`);
@@ -499,7 +507,7 @@ export class Game {
     const flashback = from === 'graveyard' && /\bflashback\b/i.test(note || '');
     const finalZone = flashback ? 'exile' : dest === 'countered' ? 'graveyard' : dest;
     this.onVampireCast('agent', card);
-    const extra = this.place('agent', finalZone, card);
+    const extra = stage ? '' : this.place('agent', finalZone, card);
     const theirTurn = this.s.active === 'human';
     this.spotlight(card, 'cast', { spell: !isPermanent, theirTurn, targets });
     if (!isPermanent) {
@@ -509,6 +517,7 @@ export class Game {
       spells.push({ id: card.id, name: card.name, turn: this.s.turn, theirTurn, targets: targets || null, note: note || null, countered: dest === 'countered', seq: this.s.spotlight.seq });
       if (spells.length > 8) spells.shift();
     }
+    if (stage) return stage(card,finalZone,flashback,warnings.join(', '));
     const t = targets ? ` targeting ${targets}` : '';
     const msg = this.log('agent', `cast ${card.name}${tax}${t}${dest === 'countered' ? ' — it was countered' : ''}${note ? ` (${note})` : ''}`);
     const say = !isPermanent && theirTurn ? `Tell ${this.s.playerName} you cast ${card.name} and what it did: they can't see it otherwise.` : '';
@@ -568,15 +577,21 @@ export class Game {
     return `${tapped ? 'Tapped' : 'Untapped'}: ${names.join(', ')}`;
   }
 
-  attack(attackers = [], { target = 'player' } = {}) {
-    if (this.s.active !== 'agent') throw new Error('You can only attack on your turn.');
+  attack(attackers = [], { target = 'player', from = 'agent', combat = 1 } = {}) {
+    if (this.s.active !== from) throw new Error('You can only attack on your turn.');
+    if (!Number.isSafeInteger(combat) || combat < 1 || !attackers.length) throw new Error('Invalid combat declaration.');
+    const old = this.s.combat;
+    if (this.s.over) throw new Error('Game already over.');
+    if (old && combat < old.number) throw new Error('Combat already ended.');
+    const state = old?.number === combat ? old : {number:combat,from,to:from==='agent'?'human':'agent',target,attackers:[],removed:[]};
+    if (state.blocks || state.target !== target) throw new Error('Attack declaration closed or target changed.');
     const seen = new Set();
     const names = attackers.map((r) => {
-      const arr = this.s.agent.battlefield;
+      const arr = this.s[from].battlefield;
       const i = this.indexOf(arr, r);
       if (i < 0) throw new Error(`"${r}" isn't on your battlefield.`);
       const c = arr[i];
-      if (seen.has(c.id)) throw new Error('Duplicate attacker.');
+      if (seen.has(c.id) || state.attackers.includes(c.id)) throw new Error('Duplicate attacker.');
       seen.add(c.id);
       const text = c.token ? c.tokenText : this.cards?.oracle(c.name);
       if ((this.hasKeyword(c,'defender') && !/as though .*didn.t have defender/i.test(c.note || '')) ||
@@ -590,9 +605,12 @@ export class Game {
 
       return `${c.name} (${c.id})`;
     });
-    for (const c of this.s.agent.battlefield)
+    state.attackers.push(...seen);
+    this.s.combat = state;
+    for (const c of this.s[from].battlefield)
       if (seen.has(c.id) && !this.hasKeyword(c, 'vigilance')) c.tapped = true;
-    return this.log('agent', `attacked ${target} with ${names.join(', ')}`) + ' Now ask the player how they block, and wait for the answer before assigning damage.';
+    if (from === 'human') return this.log('player','attacked with '+names.join(', '))+ ' Declare your blockers.';
+    return this.log(from, `attacked ${target} with ${names.join(', ')}`) + ' Now ask the player how they block, and wait for the answer before assigning damage.';
   }
 
   setNote(ref, note, side = 'agent') {
@@ -802,6 +820,7 @@ export class Game {
           const kw = m[3].replace(/protection from (\w+) and from (\w+)/i, 'protection from $1, protection from $2');
           out.keywords.push(...kw.split(/,\s*(?:and\s+)?|\s+and\s+/).map((k) => k.trim().toLowerCase()).filter(Boolean));
         }
+        if (/^enchanted creature can.t (?:attack or )?block/i.test(line)) out.cantBlock = a.name;
         if (/^enchanted creature can't attack/i.test(line)) out.cantAttack = a.name;
       }
       out.power += p;
@@ -1036,7 +1055,7 @@ export class Game {
     const fromSide = toSide === 'human' ? 'agent' : 'human';
     const zone = this.locate(fromSide, ref, ['battlefield', 'exile', 'graveyard', 'hand', 'command']);
     if (!zone) throw new Error(`Can't find "${ref}" among ${SIDE_NAME[fromSide]} cards.`);
-    const card = this.take(fromSide, zone, ref);
+    const card = this.take(fromSide, zone, ref, {controlChange: zone === 'battlefield'});
     const c = { ...card, owner: card.owner || fromSide };
     if (c.owner === toSide) delete c.owner; // going home
     if (/until end of turn/i.test(note || '')) c.returnTo = fromSide;
@@ -1145,7 +1164,8 @@ export class Game {
 
   // Combat damage to a player: each attacker that got through and what it
   // dealt. Commanders among them count toward commander damage on their own.
-  combatDamage(to, hits = [], {step = 'regular', combat = 1} = {}) {
+  combatDamage(to, hits = [], {step = 'regular', combat = 1, automatic = false} = {}) {
+    if (this.s.over) throw new Error('Game already over.');
     if (!['first', 'regular'].includes(step) || !Number.isSafeInteger(combat) || combat < 1)
       throw new Error('Specify first or regular damage and a positive combat number.');
     // Persist completed hits for this turn so a retry after reload is harmless.
@@ -1168,6 +1188,8 @@ export class Game {
       const arr = this.s[from].battlefield;
       const i = this.indexOf(arr, h?.source);
       const card = i >= 0 ? arr[i] : null;
+      if (!card && /^p\d+$/i.test(h.source)) throw new Error('Missing combat creature.');
+      checkHit(this,card,side,n,step,combat,automatic);
       if (!card && from === 'agent') throw new Error(`"${h?.source}" isn't on your battlefield.`);
       if (card && card.id !== h.source && arr.some(c => c.id !== card.id && c.name === card.name))
         throw new Error('Multiple attackers named ' + card.name + '. Use their distinct permanent IDs.');
@@ -1457,7 +1479,7 @@ export class Game {
   }
 
   // The player casts a spell: pay for it, then put it where it goes.
-  playerCast(name, { from, tap, x, cost, free = false, resolvesTo, targets, note } = {}) {
+  playerCast(name, { from, tap, x, cost, free = false, resolvesTo, targets, note, stage } = {}) {
     const h = this.s.human;
     const who = this.s.playerName;
     if (!name) throw new Error('card is required.');
@@ -1513,6 +1535,10 @@ export class Game {
     const flashback = from === 'graveyard' && /\bflashback\b/i.test(note || '');
     const finalZone = flashback ? 'exile' : dest === 'countered' ? 'graveyard' : dest;
     this.onVampireCast('human', c);
+    if (stage) {
+      if (from === 'hand') this.leftHand(cardName);
+      return stage(c,finalZone,flashback,paid);
+    }
     const extra = this.place('human', finalZone, c);
     if (from === 'hand') this.leftHand(cardName);
     const t = targets ? ` targeting ${targets}` : '';
@@ -1677,6 +1703,7 @@ export class Game {
     const recent = s.log.slice(-14).map((l) => `  R${roundOf(l.turn)} ${l.who === 'agent' ? 'opponent' : l.who}: ${l.text}`).join('\n') || '  (nothing yet)';
     return [
       `Round ${roundOf(s.turn)} — ${whose}`,
+      this.pendingSummary(),
       `${s.playerName.toUpperCase()} (the player you're coaching): life ${h.life}${this.hasStory('human') ? ' | enduring story' : ''}${h.poison ? ` | poison ${h.poison}/10` : ''} | commander tax: ${tax('human')}`,
       `  Hand (private, shown only to you):\n${hand}`,
       this.zoneBlock('Command zone', h.command),
@@ -1696,6 +1723,10 @@ export class Game {
   }
 
   endGame(winner, summary) {
+    if (this.s.over) {
+      if (winner !== this.s.winner) throw new Error('Game already over.');
+      return 'Game already recorded.';
+    }
     this.s.over = true;
     this.s.winner = winner;
     this.s.summary = summary;
@@ -1703,9 +1734,14 @@ export class Game {
     return this.log('game', `game over — winner: ${who}. ${summary || ''}`);
   }
 
+  pendingSummary() {
+    const spells = (this.s.stack || []).map(({card,target,side}) => ({id:card.id,name:card.name,target,side}));
+    return 'Pending spells (last resolves first): '+JSON.stringify(spells)+' Combat: '+JSON.stringify(this.s.combat || null);
+  }
+
   // Every card name in this game (for refreshing the card cache).
   allNames() {
-    const names = new Set();
+    const names = new Set((this.s.stack || []).map(spell => spell.card.name));
     for (const side of [this.s.agent, this.s.human]) {
       for (const z of ALL_ZONES) for (const c of side[z] || []) if (!c.token) names.add(c.name);
     }
@@ -1779,6 +1815,7 @@ export class Game {
     const recent = s.log.slice(-14).map((l) => `  R${roundOf(l.turn)} ${who(l.who)}: ${l.text}`).join('\n') || '  (nothing yet)';
     return [
       `Round ${roundOf(s.turn)} — ${whose}${s.active === 'agent' ? ` — land drop ${s.landPlayed ? 'USED' : 'available'}` : ''}${s.bottomOwed ? ` — you still owe ${s.bottomOwed} card(s) to the bottom (mulligan)` : ''}${s.over ? ` — GAME OVER (winner: ${s.winner === 'agent' ? 'you' : s.winner})` : ''}`,
+      this.pendingSummary(),
       `YOU (the Opponent, ${a.deckName}): life ${a.life}${this.hasStory('agent') ? ' | enduring story' : ''}${a.poison ? ` | poison ${a.poison}/10` : ''} | hand ${a.hand.length} | library ${a.library.length} | commander tax: ${tax('agent')} | commander damage taken: ${cmdDmg('agent')}`,
       this.zoneBlock('Command zone', a.command),
       this.zoneBlock('Battlefield', a.battlefield, { sick: true }),

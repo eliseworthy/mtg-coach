@@ -144,7 +144,11 @@ function recordLandPlay(game, text) {
 // save progress and the UI can show plays as they happen.
 export async function runAgent({ game, cards, rules, profile, llm, onStep }, userText) {
   const s = game.s;
-  const land = recordLandPlay(game, userText);
+  if (!s.over && userText.trim()) {
+    if (s.combat) s.combat.waiting = false;
+    if (s.stack?.length) s.stack.at(-1).waiting = false;
+  }
+  const land = s.stack?.length || s.combat?.waiting ? null : recordLandPlay(game, userText);
   const prefix = s.playerName + ': ';
   const question = userText.startsWith(prefix) ? userText.slice(prefix.length).split('\n\n')[0] : '';
   const ref = await reference(rules, game, question);
@@ -228,7 +232,7 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
           if (existing && !land.explicit && input.tapped === true) existing.tapped = true;
           out = `${land.name} (${land.id}) was already recorded from hand.`;
         } else {
-          out = String(await runTool({ game, cards, rules, profile }, u.name, input));
+          out = String(await runTool({ game, cards, rules, profile, interactive:true }, u.name, input));
         }
       } catch (e) {
         out = `Error: ${e.message}`;

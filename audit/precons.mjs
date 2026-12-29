@@ -166,6 +166,7 @@ await probe('EvasiveManeuvers','Failed tap batch: tapped after reload',false,asy
   return reload(g).s.agent.battlefield[0].tapped;
 });
 await probe('FacelessMenace','Named morph with face-down note: true name visible on board',false,async(g,a,h,t)=>{
+  g.startTurn();
   const name='Chromeshell Crab';
   g.place('agent','hand',g.mk(name));
   for(let i=0;i<3;i++) g.place('agent','battlefield',g.mk('Island'));

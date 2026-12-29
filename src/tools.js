@@ -1,3 +1,5 @@
+import { cast, resolveTop } from './stack.js';
+import { declareBlocks, resolveCombat } from './combat.js';
 // Tools Claude uses to play. Every change to the Opponent's cards goes
 // through the engine, so the game state can't drift from what Claude says.
 const str = (description) => ({ type: 'string', description });
@@ -16,6 +18,12 @@ const tool = (name, description, properties = {}, required = []) => ({
 });
 
 export const TOOLS = [
+  tool('resolve_top','Resolve the top spell after priority passes. Apply its effects only if resolved. Counterspell and Aura attachment are automatic.'),
+  tool('declare_blocks','Record all legal blocks in assignment order. Use [] for none.',{
+    blocks:{type:'array',items:{type:'object',properties:{attacker:str('ID'),blocker:str('ID')},required:['attacker','blocker']}}
+  },['blocks']),
+  tool('resolve_combat','Apply one combat damage step automatically including creature deaths and lifelink.'),
+  tool('player_attack','Declare recorded player attackers against you.',{attackers:list('IDs'),combat:num('Combat number')},['attackers']),
   // --- turn structure ---
   tool('start_my_turn', 'Begin YOUR turn: untaps your permanents and draws a card (no draw on turn 1 of the game). Call this when the player passes the turn to you.', {
     skip_draw: bool('Skip the draw step because a card says so.'),
@@ -38,6 +46,8 @@ export const TOOLS = [
     card: str('Card id or exact name.'),
     from: zone('Where you cast it from. Default: hand, then command zone.'),
     tap: list('Ids of lands/mana rocks/dorks you tap to pay for it.'),
+    pending: bool('Hold on stack for responses.'),
+    permission: bool('Only when an effect explicitly allows casting at this time.'),
     targets: str('What it targets, in plain words (e.g. "p7 Rhystic Study").'),
     resolves_to: zone('Where it ends up. Default: battlefield for permanents, graveyard for instants/sorceries. Use "countered" if it was countered.', ['countered']),
     note: str('Anything worth logging (X value, modes chosen, kicker).'),
@@ -54,6 +64,7 @@ export const TOOLS = [
     description: str('What the ability does / what you chose.'),
   }, ['card']),
   tool('attack', 'Declare attackers. Taps them (unless they have vigilance) and checks summoning sickness. Then ask the player how they block and WAIT for the answer.', {
+    combat: num('Combat number, default 1'),
     attackers: list('Ids of attacking creatures.'),
     target: str('Who/what is attacked (default: the player; or a planeswalker id).'),
   }, ['attackers']),
@@ -170,6 +181,8 @@ export const TOOLS = [
     attach_to: str('For an Aura: the permanent it enchants (id or name).'),
     cost: str('Only if they pay something other than the printed cost (a reduction, an alternative cost, kicker), e.g. "{1}{U}". Commander tax is added for you.'),
     free: bool('They cast it without paying its mana cost (cascade, free spells).'),
+    pending: bool('Hold on stack for responses.'),
+    permission: bool('Only when an effect explicitly allows casting at this time.'),
     targets: str('What it targets, in plain words.'),
     resolves_to: zone('Where it ends up, if not the default. Use "countered" if it was countered.', ['countered']),
     note: str('Anything worth logging (modes, kicker).'),
@@ -259,6 +272,15 @@ export async function runTool(ctx, name, input) {
 }
 
 async function applyTool(ctx, name, input) {
+  const state = ctx.game?.s;
+  if (state?.over && !['lookup_card','lookup_rule','save_coaching_note'].includes(name)) {
+    if (name === 'end_game' && (input.winner === 'you'?'agent':input.winner) === state.winner) return 'Already recorded.';
+    throw new Error('Game already over.');
+  }
+  if ((state?.combat?.waiting || state?.stack?.at(-1)?.waiting) && !['lookup_card','lookup_rule','save_coaching_note','end_game'].includes(name))
+    throw new Error('Wait for player priority after attack or spell.');
+  if (state?.stack?.length && ['attack','player_attack','declare_blocks','resolve_combat','combat_damage','end_my_turn','start_my_turn','play_land'].includes(name))
+    throw new Error('Resolve pending spells first.');
   const sides = ['human', 'agent'].filter(side => ctx.game?.s?.[side]?.battlefield && !ctx.game.s[side].enduringStory);
   let result = await dispatch(ctx, name, input);
   for (const side of sides) {
@@ -282,16 +304,7 @@ async function printedName(cards, input) {
   return card?.name && card.name.localeCompare(input, 'en', { sensitivity: 'base' }) === 0 ? card.name : input;
 }
 
-// After a spell resolves onto the battlefield, attach it (an Aura) to its target.
-function attachResolved(g, side, card, to) {
-  const arr = g.s[side].battlefield;
-  const want = String(card).toLowerCase();
-  const hit = [...arr].reverse().find((c) => c.id.toLowerCase() === want || c.name.toLowerCase() === want || c.name.toLowerCase().startsWith(want));
-  if (!hit) return ' (It isn\'t on the battlefield, so nothing was attached.)';
-  return ` ${g.attach(hit.id, to, { side: side === 'agent' ? 'you' : 'player', free: true })}`;
-}
-
-async function dispatch({ game, cards, rules, profile }, name, input) {
+async function dispatch({ game, cards, rules, profile, interactive = false }, name, input) {
   const g = game;
   switch (name) {
     case 'start_my_turn':
@@ -306,10 +319,11 @@ async function dispatch({ game, cards, rules, profile }, name, input) {
       return g.drawCards(input.count ?? 1);
     case 'play_land':
       return g.playLand(input.card, { tapped: input.tapped, extra: input.extra });
-    case 'cast_spell': {
-      const result = g.castSpell(input.card, { cost: input.cost, free: input.free, x: input.x, from: input.from, tap: input.tap, targets: input.targets, resolvesTo: input.resolves_to, note: input.note });
-      return input.attach_to ? result + attachResolved(g, 'agent', input.card, input.attach_to) : result;
-    }
+    case 'cast_spell': return cast(g,'agent',input.card,input,interactive);
+    case 'resolve_top': return resolveTop(g);
+    case 'declare_blocks': return declareBlocks(g,input.blocks);
+    case 'resolve_combat': return resolveCombat(g);
+    case 'player_attack': return g.attack(input.attackers,{from:'human',target:'agent',combat:input.combat});
     case 'attach':
       return g.attach(input.card, input.to, { side: input.side, tap: input.tap, free: input.free });
     case 'unattach':
@@ -321,7 +335,11 @@ async function dispatch({ game, cards, rules, profile }, name, input) {
     case 'activate_ability':
       return g.activate(input.card, { tapSelf: input.tap_self, tap: input.tap, description: input.description });
     case 'attack':
-      return g.attack(input.attackers, { target: input.target });
+      {
+        const msg = g.attack(input.attackers, {target:input.target,combat:input.combat});
+        if (interactive) g.s.combat.waiting = true;
+        return msg;
+      }
     case 'move_card':
       return g.moveCard(input.card, input.to, { keepZone: input.keep_zone, from: input.from, position: input.position, tapped: input.tapped, side: input.side });
     case 'set_tapped':
@@ -345,6 +363,8 @@ async function dispatch({ game, cards, rules, profile }, name, input) {
     case 'shuffle_library':
       return g.shuffleLibrary();
     case 'combat_damage':
+      if (interactive && g.side(input.to) === 'human' && !g.s.combat)
+        throw new Error('Declare attackers before combat damage.');
       return g.combatDamage(input.to, input.hits, {step:input.step, combat:input.combat});
     case 'poison_counters':
       return g.addPoison(input.player, input.amount, input.reason);
@@ -362,9 +382,8 @@ async function dispatch({ game, cards, rules, profile }, name, input) {
     case 'player_cast': {
       const hidden = /\bface[ -]down\b/i.test(input.note || '') || input.card === 'Face-down creature';
       const name = hidden ? input.card : await printedName(cards, input.card);
-      let result = g.playerCast(name, { from: input.from, tap: input.tap, x: input.x, cost: input.cost, free: input.free, targets: input.targets, resolvesTo: input.resolves_to, note: input.note });
+      const result = cast(g,'human',name,input,interactive);
       if (hidden) return result;
-      if (input.attach_to) result += attachResolved(g, 'human', name, input.attach_to);
       const text = cards.text(name);
       return text ? `${result} Oracle: ${text}` : result;
     }

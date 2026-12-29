@@ -37,11 +37,12 @@ test.each([false,true])('play through lethal via the agent loop with reloads, in
     reload(ctx);
   }
   const card=ctx.game.s.agent.command[0].id;
-  await act(['start_my_turn'],['play_land',{card:'Forest'}],['cast_spell',{card}],['end_my_turn']);
+  await act(['start_my_turn'],['play_land',{card:'Forest'}],['cast_spell',{card}]);
+  await act(['resolve_top'],['end_my_turn']);
   const turns=infect?2:5;
   for(let turn=1;turn<=turns;turn++){
     await act(['start_my_turn'],['attack',{attackers:[card]}]);
-    await act(['combat_damage',{to:'player',hits:[{source:card,amount:5}]}],
+    await act(['declare_blocks',{blocks:[]}],['resolve_combat'],
       turn===turns?['end_game',{winner:'you',summary:infect?'Ten poison.':'Commander damage.'}]:['end_my_turn']);
     const s=ctx.game.s;
     expect(s.human.life).toBe(infect?40:40-turn*5);
@@ -91,3 +92,108 @@ test('agent retries a rejected batch without replaying earlier successful action
   reload(ctx);
   expect(ctx.game.s.agent.battlefield.map(c=>c.counters.charge)).toEqual([2,1]);
 });
+
+function creature(ctx,side,name,power,toughness,oracle_text='') {
+  ctx.cards.put({name,type_line:'Creature',power:String(power),toughness:String(toughness),oracle_text});
+  const c = ctx.game.mk(name,side==='human'?'p':'c');
+  ctx.game.place(side,'battlefield',c);
+  ctx.game.byId(c.id).card.enteredTurn = 0;
+  return c.id;
+}
+
+test('priority survives saving, a counter spends mana and a resolved spell cannot be countered',async()=>{
+  const ctx=match();
+  ctx.game.startTurn();
+  ctx.interactive=true;
+  const elf=ctx.game.mk('Llanowar Elves');
+  ctx.game.s.agent.hand.push(elf);
+  for(let i=0;i<2;i++) ctx.game.playerPermanent({action:'add',name:'Island'});
+  await runTool(ctx,'cast_spell',{card:elf.id,free:true});
+  reload(ctx);
+  await expect(runTool(ctx,'resolve_top',{})).rejects.toThrow(/priority/);
+  ctx.game.s.stack.at(-1).waiting=false;
+  await runTool(ctx,'player_cast',{card:'Counterspell',targets:elf.id});
+  reload(ctx);
+  await runTool(ctx,'resolve_top',{});
+  expect(ctx.game.s.agent.graveyard.map(c=>c.id)).toContain(elf.id);
+  expect(ctx.game.s.human.battlefield.every(c=>c.tapped)).toBe(true);
+  expect(ctx.game.s.stack).toHaveLength(0);
+  await expect(runTool(ctx,'player_cast',{card:'Counterspell',free:true})).rejects.toThrow(/pending spell/);
+});
+
+test('double strike keeps a dead blocker blocking, trample assigns lethal once and both sides gain life',async()=>{
+  const ctx=match();
+  ctx.game.startTurn();
+  const a=creature(ctx,'agent','Test attacker',5,5,'Double strike, trample, deathtouch, lifelink');
+  const b=creature(ctx,'human','Test blocker',2,4,'First strike, lifelink');
+  await runTool(ctx,'attack',{attackers:[a]});
+  await runTool(ctx,'declare_blocks',{blocks:[{attacker:a,blocker:b}]});
+  await expect(runTool(ctx,'combat_damage',{to:'player',hits:[{source:a,amount:5}]})).rejects.toThrow();
+  await runTool(ctx,'resolve_combat',{});
+  expect(ctx.game.byId(b)).toBeNull();
+  expect(ctx.game.s.human.life).toBe(38);
+  reload(ctx);
+  await runTool(ctx,'resolve_combat',{});
+  expect(ctx.game.s.human.life).toBe(33);
+  expect(ctx.game.s.agent.life).toBe(50);
+  await expect(runTool(ctx,'resolve_combat',{})).rejects.toThrow();
+});
+
+test('a blink invalidates an attacker and a pending Aura even with the same ID',async()=>{
+  const ctx=match();
+  ctx.game.startTurn();
+  const id=creature(ctx,'agent','Runner',2,2,'Vigilance');
+  await runTool(ctx,'attack',{attackers:[id]});
+  await expect(runTool(ctx,'attack',{attackers:[id]})).rejects.toThrow();
+  await runTool(ctx,'player_cast',{card:'Pacifism',permission:true,pending:true,free:true,attach_to:id});
+  ctx.game.moveCard(id,'exile');
+  ctx.game.moveCard(id,'battlefield');
+  reload(ctx);
+  await runTool(ctx,'resolve_top',{});
+  expect(ctx.game.s.human.graveyard.at(-1).name).toBe('Pacifism');
+  await expect(runTool(ctx,'combat_damage',{to:'player',hits:[{source:id,amount:2}]})).rejects.toThrow();
+});
+
+test('completed games reject new actions and conflicting results across reloads',async()=>{
+  const ctx=match();
+  await runTool(ctx,'end_game',{winner:'you',summary:'Concession'});
+  reload(ctx);
+  await runTool(ctx,'end_game',{winner:'you',summary:'Concession'});
+  await expect(runTool(ctx,'end_game',{winner:'player'})).rejects.toThrow();
+  await expect(runTool(ctx,'draw_cards',{count:1})).rejects.toThrow();
+  expect(ctx.profile.d.record.agent).toBe(1);
+  expect(ctx.game.s.winner).toBe('agent');
+});
+
+test('flying and menace require two eligible blockers and block attempts are atomic',async()=>{
+  const ctx=match();
+  ctx.game.startTurn();
+  const attacker=creature(ctx,'agent','Dragon',4,4,'Flying, menace');
+  const blockers=['','Reach','Flying'].map((ability,i)=>({
+    attacker,blocker:creature(ctx,'human','Guard '+i,1,1,ability)
+  }));
+  await runTool(ctx,'attack',{attackers:[attacker]});
+  await expect(runTool(ctx,'declare_blocks',{blocks:blockers.slice(0,2)})).rejects.toThrow();
+  await expect(runTool(ctx,'declare_blocks',{blocks:blockers.slice(1,2)})).rejects.toThrow();
+  await runTool(ctx,'declare_blocks',{blocks:blockers.slice(1)});
+  await runTool(ctx,'resolve_combat',{});
+  expect(ctx.game.s.human.life).toBe(40);
+  expect(ctx.game.s.human.battlefield.map(c=>c.id)).toEqual([blockers[0].blocker]);
+});
+
+test.each([['Hexproof','human',false],['Hexproof','agent',true],['Shroud','agent',false],['Protection from white','human',false]])(
+  '%s on %s checks the spell controller and color',async(ability,side,allowed)=>{
+    const ctx=match();
+    ctx.game.startTurn();
+    ctx.cards.put({name:'Test removal',type_line:'Instant',colors:['W'],oracle_text:'Exile target creature.'});
+    const target=creature(ctx,side,'Guard',2,2,ability);
+    const spell=ctx.game.mk('Test removal');
+    ctx.game.s.agent.hand.push(spell);
+    const action=runTool(ctx,'cast_spell',{card:spell.id,free:true,targets:target,pending:true});
+    if (allowed) await action;
+    else {
+      await expect(action).rejects.toThrow(/target/);
+      expect(ctx.game.s.agent.hand.map(c=>c.id)).toContain(spell.id);
+    }
+  }
+);

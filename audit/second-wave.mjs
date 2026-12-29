@@ -213,6 +213,7 @@ await probe('Countered commander • next tax',2,g=>{
 });
 await probe('Scry zero exposes a card ID',false,g=>g.lookAtTop(0).includes(g.s.agent.library[0].id));
 await probe('Repeated tracked exile cast can reuse one Sol Ring',false,async(g,put,pay,tool)=>{
+  g.endTurn();
   g.playerInfo({exile_add:['Sol Ring']});
   const cast=()=>tool('player_cast',{card:'Sol Ring',from:'exile',free:true});
   await cast();

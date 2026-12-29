@@ -81,7 +81,7 @@ test('a concealed paper creature cannot leak stats, text, identity or mana',asyn
   const {g,h}=setup();
   const {runTool}=await import('../src/tools.js');
   g.cards.put({name:'Krosan Colossus',type_line:'Creature',power:'9',toughness:'9',oracle_text:'Morph {6}{G}{G}'});
-  const reply=await runTool({game:g,cards:g.cards},'player_cast',{card:'Krosan Colossus',free:true,note:'face down'});
+  const reply=await runTool({game:g,cards:g.cards},'player_cast',{card:'Krosan Colossus',free:true,permission:true,note:'face down'});
   expect(reply+g.agentSnapshot()+JSON.stringify(g.publicView())).not.toMatch(/Krosan|Morph \{6\}/);
   expect(g.publicView().human.battlefield[0].size).toBe('2/2');
   const id=h.battlefield[0].id;

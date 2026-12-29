@@ -715,7 +715,9 @@ await test("player_cast taps the player's lands, and refuses when they're short"
   const h = g.s.human;
   for (const name of ['Island', 'Island', 'Plains', 'Sol Ring']) g.playerPermanent({ action: 'add', name });
   h.handCount = 6;
-  const out = await runTool({ game: g, cards }, 'player_cast', { card: 'Swords to Plowshares', targets: 'c5' });
+  const target = g.mk('Craterhoof Behemoth');
+  g.place('agent','battlefield',target);
+  const out = await runTool({ game: g, cards }, 'player_cast', { card: 'Swords to Plowshares', targets: target.id });
   assert.match(out, /tapped Plains \{W\}/);
   assert.equal(h.battlefield.find((c) => c.name === 'Plains').tapped, true);
   assert.equal(h.graveyard.at(-1).name, 'Swords to Plowshares', 'instant → graveyard');
@@ -739,7 +741,9 @@ await test("player_cast taps the player's lands, and refuses when they're short"
   g.endTurn();
   assert.ok(h.battlefield.every((c) => !c.tapped));
   // A cost reduction, X spells, and free spells.
+  g.s.stack = [{side:'agent', card:g.mk('Llanowar Elves'), zone:'battlefield'}];
   assert.match(await runTool({ game: g, cards }, 'player_cast', { card: 'Counterspell', cost: '{U}' }), /paid \{U\}: tapped Island \{U\}/);
+  await runTool({game:g,cards}, 'resolve_top', {});
   await assert.rejects(() => runTool({ game: g, cards }, 'player_cast', { card: 'Hydroid Krasis' }), /X in its cost.*pass x/);
   g.playerPermanent({ action: 'add', name: 'Forest' });
   assert.match(await runTool({ game: g, cards }, 'player_cast', { card: 'Hydroid Krasis', x: 1 }), /paid \{X\}\{G\}\{U\} with X=1/);
@@ -753,6 +757,7 @@ await test('player_cast uses the sources they name, and player_pay pays for abil
   const h = g.s.human;
   for (const name of ['Island', 'Island', 'Sol Ring']) g.playerPermanent({ action: 'add', name });
   const [i1, i2, ring] = h.battlefield.map((c) => c.id);
+  g.s.stack = [{side:'agent', card:g.mk('Llanowar Elves'), zone:'battlefield'}];
   await assert.rejects(() => runTool({ game: g, cards }, 'player_cast', { card: 'Counterspell', tap: [ring] }), /sources they named make: Sol Ring/);
   assert.match(await runTool({ game: g, cards }, 'player_cast', { card: 'Counterspell', tap: [i1, i2] }), /tapped Island \{U\}, Island \{U\}/);
   await assert.rejects(() => runTool({ game: g, cards }, 'player_cast', { card: 'Counterspell', tap: [i1, i2] }), /already tapped in your record/);
@@ -1542,7 +1547,8 @@ await test('a game through the tools: decks, new_game, play, mana errors, end_ga
   assert.match(short.text, /^Error: Cooper can't pay for Counterspell/);
   await toolText(server, 'player_permanent', { action: 'add', name: 'Island' });
   await toolText(server, 'player_permanent', { action: 'add', name: 'Island' });
-  assert.match((await toolText(server, 'player_cast', { card: 'Counterspell', targets: 'nothing' })).text, /tapped Island \{U\}, Island \{U\}/);
+  table.game.s.stack = [{side:'agent',card:table.game.mk('Llanowar Elves'),zone:'battlefield'}];
+  assert.match((await toolText(server, 'player_cast', { card: 'Counterspell', targets: 'Llanowar Elves' })).text, /tapped Island \{U\}, Island \{U\}/);
   assert.match((await toolText(server, 'change_life', { who: 'you', amount: -3 })).text, /Opponent lost 3 life → 37/);
 
   assert.match((await toolText(server, 'set_coaching', { coaching: 'off' })).text, /Coaching: off/);
