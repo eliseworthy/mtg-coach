@@ -1311,6 +1311,11 @@ renderVoiceControls();
 // Otherwise: the sign-in screen.
 initBugReports();
 initAccount({
+  onAbandon: () => {
+    localNotes.length = 0;
+    stopSpeaking();
+    render(null);
+  },
   onResume: (v) => {
     localNotes.length = 0;
     stopSpeaking();

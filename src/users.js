@@ -105,7 +105,7 @@ export function gameSummary(s) {
 
 // Numbers for the profile page, from the summaries of every game.
 export function playerStats(games) {
-  const done = games.filter((g) => g.over).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  const done = games.filter((g) => g.over && g.winner).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   const wins = done.filter((g) => g.winner === 'player').length;
   const losses = done.filter((g) => g.winner === 'agent').length;
   const draws = done.filter((g) => g.winner === 'draw').length;
@@ -131,7 +131,7 @@ export function playerStats(games) {
   const winRounds = done.filter((g) => g.winner === 'player').map(rounds);
   return {
     played: done.length,
-    unfinished: games.length - done.length,
+    unfinished: games.filter((g) => !g.over).length,
     wins,
     losses,
     draws,

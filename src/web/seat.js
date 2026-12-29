@@ -77,7 +77,8 @@ export class Seat {
     this.profile = new Profile({ data, save: (d) => this.store.putProfile(this.user.id, d) });
     const id = await this.store.getCurrentGame(this.user.id);
     const s = id ? await this.store.getGame(this.user.id, id) : null;
-    this.game = s ? new Game(s, this.cards) : null;
+    // A closed game without a winner or draw was abandoned.
+    this.game = s && !(s.over && !s.winner) ? new Game(s, this.cards) : null;
     if (this.game) await this.cards.ensure(this.game.allNames()).catch(() => {});
     return this;
   }
@@ -207,6 +208,20 @@ export class Seat {
           transcript: (s.transcript || []).filter((t) => t.role !== 'system' || /^New game/.test(t.text)).map(({ role, text, ts, private: p }) => ({ role, text, ts, private: !!p })),
           log: (s.log || []).slice(-400).map((l) => l.text),
         });
+      }
+
+      case 'POST /api/games/abandon': {
+        if (this.busy) throw fail(409, 'Your opponent is still thinking. Try again in a moment.');
+        const s = await store.getGame(user.id, body.id);
+        if (!s) throw fail(404, "Couldn't find that game.");
+        if (s.over) throw fail(409, 'That game is already over.');
+        s.over = true;
+        s.winner = null;
+        // Saving through this.save would replace the current game with this one.
+        await store.putGame(user.id, s);
+        const current = this.game?.s.id === s.id;
+        if (current) this.game = null;
+        return json({ current });
       }
 
       case 'POST /api/games/resume': {

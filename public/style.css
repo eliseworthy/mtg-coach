@@ -615,7 +615,7 @@ a.button-link:hover { border-color: var(--cyan); box-shadow: 0 0 14px rgba(255, 
   .profile .tabs { overflow-x: auto; scrollbar-width: none; }
   .stats { grid-template-columns: 1fr 1fr; }
   .game-row { flex-direction: column; gap: 8px; }
-  .game-side { flex-direction: row; align-items: center; justify-content: space-between; }
+  .game-side { flex-wrap: wrap; flex-direction: row; align-items: center; justify-content: space-between; }
   .past-lines .line { grid-template-columns: 1fr; gap: 0; }
   .profile-foot { flex-wrap: wrap; }
 }

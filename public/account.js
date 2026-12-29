@@ -159,6 +159,7 @@ const deckName = (s) => {
 
 function result(g) {
   if (!g.over) return '<span class="pill live">In progress</span>';
+  if (!g.winner) return '<span class="pill">Abandoned</span>';
   if (g.winner === 'player') return '<span class="pill won">Won</span>';
   if (g.winner === 'agent') return '<span class="pill lost">Lost</span>';
   return '<span class="pill">Draw</span>';
@@ -167,7 +168,7 @@ function result(g) {
 function overview() {
   const s = data.stats;
   if (!s.played && !s.unfinished) {
-    return `<p class="empty">No games yet. Sit down for one, and your record, stats and the coach's notes on your play show up here.</p>${todayLine()}`;
+    return `<p class="empty">Finish a game to see your record and stats here.</p>${todayLine()}`;
   }
   if (!s.played) {
     return `<p class="record">No finished games yet. You have ${s.unfinished === 1 ? 'a game' : `${s.unfinished} games`} in progress: pick ${s.unfinished === 1 ? 'it' : 'one'} back up from Games.</p><p class="fine">Your record and stats start with your first finished game.</p>${todayLine()}`;
@@ -205,7 +206,8 @@ function games() {
         ${result(g)}
         <div class="game-actions">
           <button type="button" class="ghost small" data-view="${esc(g.id)}">Read</button>
-          ${!g.over ? `<button type="button" class="small" data-resume="${esc(g.id)}">Resume</button>` : ''}
+          ${!g.over ? `<button type="button" class="small" data-resume="${esc(g.id)}">Resume</button>
+          <button type="button" class="ghost small" data-abandon="${esc(g.id)}">Abandon</button>` : ''}
         </div>
       </div>
     </li>`).join('');
@@ -331,6 +333,16 @@ async function onProfileClick(e) {
   try {
     if (t.dataset.bugDetails || t.dataset.bugStatus) return await onBugClick(t);
     if (t.dataset.view) return await showPastGame(t.dataset.view);
+    if (t.dataset.abandon) {
+      if (!confirm('Abandon this game? You can still read it, but you won’t be able to resume it. Your record won’t change.')) return;
+      const { current } = await api('/api/games/abandon', { id: t.dataset.abandon });
+      if (current) hooks.onAbandon?.();
+      const scroll = $('#profileBody').scrollTop;
+      Object.assign(data, await api('/api/profile'));
+      showTab('games');
+      $('#profileBody').scrollTop = scroll;
+      return;
+    }
     if (t.dataset.resume) {
       const r = await api('/api/games/resume', { id: t.dataset.resume });
       $('#profile').close();

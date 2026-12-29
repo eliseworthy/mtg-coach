@@ -221,6 +221,19 @@ try {
     assert.equal((await fetch(`${base}/admin`)).status, 200, 'the page itself is a static file');
   });
 
+  await test('abandoning an owned game preserves history without recording a result', async () => {
+    const id = gameId;
+    assert.equal((await post('/api/games/abandon', { id }, owner)).status, 404);
+    assert.equal((await post('/api/games/abandon', { id }, pat)).data.current, true);
+    assert.equal((await get('/api/game', pat)).data, null);
+    const history = (await get('/api/games/one?id=' + id, pat)).data;
+    assert.ok(history.over && history.transcript.length);
+    assert.equal(history.winner, null);
+    const { stats } = (await get('/api/profile', pat)).data;
+    assert.deepEqual([stats.played, stats.unfinished, stats.draws], [0, 0, 0]);
+    assert.equal((await post('/api/games/resume', { id }, pat)).status, 400);
+  });
+
   await test('cross-site posts are refused; deleting the account erases it', async () => {
     const csrf = await fetch(`${base}/api/message`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example', ...as(pat) }, body: '{"text":"concede"}' });
     assert.equal(csrf.status, 403);
