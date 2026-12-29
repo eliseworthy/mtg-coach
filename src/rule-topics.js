@@ -14,10 +14,16 @@ const terms = [
   'cycling', 'landcycling', 'flashback', 'flash', 'phasing', 'mutate', 'morph',
   'persist', 'undying', 'saga', 'daybound', 'transform', 'adventure', 'suspend',
   'ninjutsu', 'battle cry', 'exalted', 'convoke', 'delve', 'storm', 'manifest',
+  'megamorph', 'madness', 'dredge', 'retrace', 'populate', 'blink', 'foretell',
+  'escape', 'discover', 'encore', 'unearth', 'landfall', 'exploit', 'surveil', 'scry', 'mill',
   'emblem', 'battle', 'dungeon', 'monarch', 'initiative', 'amass', 'assimilate',
 ];
 const vocabulary = new Map(terms.map(term => [term, term]));
 for (const [alias, topic] of Object.entries({
+  flicker: 'blink', blinked: 'blink', blinking: 'blink', flickered: 'blink',
+  milled: 'mill', milling: 'mill', mills: 'mill', scried: 'scry', scrying: 'scry',
+  surveilled: 'surveil', surveilling: 'surveil', foretold: 'foretell', dredging: 'dredge',
+  'face down': 'morph', 'face-down': 'morph', 'flash back': 'flashback',
   warded: 'ward', auras: 'aura', 'hone counters': 'hone', 'hone counter': 'hone',
   'stun counters': 'stun counter', 'shield counters': 'shield counter',
   'commander combat damage': 'commander damage', 'summoning sick': 'summoning sickness',

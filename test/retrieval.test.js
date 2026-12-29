@@ -90,3 +90,17 @@ test('combined mechanics keep both governing subrules even when semantic ranking
   expect(answer).toContain('702.2c');
   expect(answer).toContain('702.19b');
 });
+
+test.each('megamorph madness dredge retrace populate blink foretell escape discover encore unearth landfall exploit surveil scry mill'.split(' '))('coach retrieves %s without private text',async topic=>{
+  const ctx=fixture();
+  const q='Secret Card 812 and '+topic;
+  await askCoach(ctx,q,{rulesQuery:q});
+  expect(ctx.search.mock.calls[0][0]).toBe(topic);
+});
+
+test('a single colloquial topic reserves its governing rule despite irrelevant semantic matches',async()=>{
+  const {rules,search}=fixture();
+  rules.parse('400.7. Zone changes create new objects.');
+  expect(await rules.search('I flickered Secret Card',1)).toContain('400.7');
+  expect(search.mock.calls[0][0]).toBe('blink');
+});

@@ -18,6 +18,12 @@ const RULE_NUMBER = /^\s*\d{3}(?:\.\d+[a-z]?)?\.?\s*$/i;
 // Prefer the governing subrules over incidental mentions in examples.
 // Only use IDs present in the installed edition.
 const anchors = new Map([
+  ['mill', '701.17a'], ['scry', '701.22a'], ['surveil', '701.25a'], ['populate', '701.36a'],
+  ['discover', '701.57a'], ['flashback', '702.34a'], ['madness', '702.35a'],
+  ['morph', '702.37a'], ['megamorph', '702.37b'], ['dredge', '702.52a'],
+  ['retrace', '702.81a'], ['unearth', '702.84a'], ['exploit', '702.110a'],
+  ['escape', '702.138a'], ['encore', '702.141a'], ['foretell', '702.143a'],
+  ['blink', '400.7'], ['landfall', '603.6a'],
   ['ward', '702.21a'], ['storied', '702.195a'], ['enduring story', '702.195a'],
   ['hone', '122.1j'], ['commander damage', '903.10a'], ['trample', '702.19b'],
   ['deathtouch', '702.2c'], ['lifelink', '702.15b'], ['toxic', '702.164a'],
@@ -152,9 +158,14 @@ export class Rules {
           // mechanics. Reserve space for the governing subrules in that case.
           const ids = new Set(ruleTopics(safe).map(t => anchors.get(t)).filter(Boolean));
           const pinned = [];
-          if (ids.size > 1) {
-            await this.ensure();
+          if (ids.size > 0) {
+            if ([...ids].some(id => !hits.some(hit => hit.rule === id))) await this.ensure();
             for (const id of ids) {
+              const match = hits.find(hit => hit.rule === id);
+              if (match) {
+                pinned.push(match);
+                continue;
+              }
               const local = this.entries.find(e => e.id === id);
               if (local) pinned.push({ rule: id, text: `${id} ${local.text}` });
             }
