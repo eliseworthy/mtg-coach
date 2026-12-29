@@ -16,6 +16,7 @@
     "dev": "wrangler dev --infer-origin-from-routes false",
     "deploy": "wrangler deploy",
     "db:migrate": "wrangler d1 migrations apply mtg-coach --remote",
+    "test:precons": "node audit/precons.mjs",
     "test:worker": "node test/worker.js",
     "build": "vite build",
     "test:unit": "vitest run --exclude test/smoke.js",

@@ -223,6 +223,7 @@ function restoreState(target, saved) {
   if (Array.isArray(target)) target.length = saved.length;
   for (const [key, value] of Object.entries(saved)) {
     const current = target[key];
+    if (current === value) continue;
     if (value && current && typeof value === 'object' && typeof current === 'object' &&
         Array.isArray(value) === Array.isArray(current) && current.id === value.id)
       restoreState(current, value);
@@ -234,11 +235,17 @@ export async function runTool(ctx, name, input) {
   // The agent retries rejected calls. Preserve the root object held by the loop.
   const state = ctx.game?.s;
   if (!state) return applyTool(ctx, name, input);
-  const before = structuredClone(state);
+  // Conversation history belongs to runAgent, outside the tool transaction.
+  // Avoid copying an entire game's signed model responses for every action.
+  const { messages, transcript, ...mutable } = state;
+  const before = structuredClone(mutable);
   try {
     return await applyTool(ctx, name, input);
   } catch (error) {
+    if (Object.hasOwn(state, 'messages')) before.messages = messages;
+    if (Object.hasOwn(state, 'transcript')) before.transcript = transcript;
     restoreState(state, before);
+    ctx.game.fx = null;
     throw error;
   }
 }

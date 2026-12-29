@@ -104,3 +104,28 @@ test('a resumed game hides opposing cards and updates life totals after a player
   expect(lands().querySelector('.n').textContent).toBe('2');
   expect(messages).toEqual(['I sacrifice an Island and lose two life.']);
 });
+
+test('resuming a game renders returned lands once and conceals a morph',async()=>{
+  vi.resetModules();
+  const {Game}=await import('../src/game.js');
+  const {CardDB}=await import('../src/cards.js');
+  const cards=new CardDB('test/fixtures/cards.json');
+  const game=Game.create({agentDeck:{commanders:[],cards:[{name:'Forest',count:99}]}},cards);
+  game.playerInfo({graveyard_add:['Forest']});
+  game.playerPermanent({action:'add',name:'Forest',from:'graveyard'});
+  game.playerPermanent({action:'add',name:'Island'});
+  game.s.agent.hand.push(game.mk('Chromeshell Crab'));
+  game.castSpell('Chromeshell Crab',{free:true,note:'face down'});
+  const saved=new Game(JSON.parse(JSON.stringify(game.s)),cards);
+  vi.stubGlobal('fetch',vi.fn(async url=>Response.json({
+    '/api/me':{signedIn:true,user:{name:'Sam'}},
+    '/api/voice':{enabled:false},
+    '/api/game':saved.publicView(),
+  }[url]||{})));
+  await import('../public/app.js');
+  await vi.waitFor(()=>expect($('#table').classList.contains('hidden')).toBe(false));
+  expect($('#humanZones h4').textContent).toBe('Lands 2');
+  expect(document.querySelectorAll('#humanZones .chip')).toHaveLength(2);
+  expect($('#agentZones').textContent).toContain('Face-down creature');
+  expect($('#table').innerHTML).not.toContain('Chromeshell Crab');
+});

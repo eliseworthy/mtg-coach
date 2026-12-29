@@ -1116,9 +1116,11 @@ export class Game {
 
   // Infect, from the card's keywords, what's attached, static effects or a note.
   hasInfect(card, name) {
-    if (!card) return (this.cards?.keywords?.(name) || []).some((k) => /^infect$/i.test(k));
-    if (card.token) return /\binfect\b/i.test(`${card.tokenText || ''} ${card.note || ''}`);
-    return (this.cards?.keywords?.(card.name) || []).some((k) => /^infect$/i.test(k)) || /\binfect\b/i.test(card.note || '') || [...this.attachmentBonus(card).keywords, ...this.staticBonus(card).keywords].includes('infect');
+    const oracle = this.cards?.oracle?.(card?.name || name);
+    if (card && this.hasKeyword(card, 'infect')) return true;
+    if (card?.token || card?.hiddenName) return false;
+    if (oracle) return /(?:^|,\s*)infect\b/im.test(oracle);
+    return (this.cards?.keywords?.(card?.name || name) || []).some(k => /^infect$/i.test(k));
   }
 
   // "Toxic 2": poison counters on top of combat damage to a player.
