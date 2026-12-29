@@ -43,7 +43,8 @@ export const TOOLS = [
     note: str('Anything worth logging (X value, modes chosen, kicker).'),
     attach_to: str('For an Aura: the permanent it enchants (id or name). It gets attached as it resolves.'),
   }, ['card']),
-  tool('turn_face_up', 'Turn your face-down creature face up, preserving attachments and counters.', {
+  tool('turn_face_up', 'Turn a face-down creature face up, preserving attachments and counters.', {
+    side: str('player for a paper creature, otherwise agent.'), name: str('Newly revealed name of an anonymous paper creature.'),
     card: str('Permanent ID.'), cost: str('Mana cost to turn up, or {0} for a free effect.'), tap: list('Sources to tap.'),
   }, ['card','cost']),
   tool('activate_ability', 'Activate an ability of one of your cards (including mana abilities if they matter, equip, loot, sacrifice outlets).', {
@@ -306,7 +307,10 @@ async function dispatch({ game, cards, rules, profile }, name, input) {
       return g.attach(input.card, input.to, { side: input.side, tap: input.tap, free: input.free });
     case 'unattach':
       return g.unattach(input.card, { side: input.side });
-    case 'turn_face_up': return g.turnFaceUp(input.card, input);
+    case 'turn_face_up': {
+      const name = input.name ? await printedName(cards, input.name) : undefined;
+      return g.turnFaceUp(input.card, {...input, name});
+    }
     case 'activate_ability':
       return g.activate(input.card, { tapSelf: input.tap_self, tap: input.tap, description: input.description });
     case 'attack':
@@ -349,8 +353,10 @@ async function dispatch({ game, cards, rules, profile }, name, input) {
       return text ? `${result.replace(/\.$/, '')}. Oracle: ${text}` : result;
     }
     case 'player_cast': {
-      const name = await printedName(cards, input.card);
+      const hidden = /\bface[ -]down\b/i.test(input.note || '') || input.card === 'Face-down creature';
+      const name = hidden ? input.card : await printedName(cards, input.card);
       let result = g.playerCast(name, { from: input.from, tap: input.tap, x: input.x, cost: input.cost, free: input.free, targets: input.targets, resolvesTo: input.resolves_to, note: input.note });
+      if (hidden) return result;
       if (input.attach_to) result += attachResolved(g, 'human', name, input.attach_to);
       const text = cards.text(name);
       return text ? `${result} Oracle: ${text}` : result;

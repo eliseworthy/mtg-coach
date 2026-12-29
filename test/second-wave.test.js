@@ -66,3 +66,48 @@ test('Gemhide grants a tap ability to other slivers only while present',()=>{
   g.playerPermanent({action:'remove',id:source.id});
   expect(()=>g.playerPay('{R}')).toThrow();
 });
+
+test('commander colors stay with the owner after theft',()=>{
+  const {g,put}=setup();
+  const c=put('Captain','Flying','Legendary Creature','agent');
+  g.cards.get(c.name).color_identity=['U'];
+  c.commander=true;
+  g.changeControl(c.id,'player');
+  expect(g.commanderColors('agent')).toEqual(['U']);
+  expect(g.commanderColors('human')).toEqual([]);
+});
+
+test('a concealed paper creature cannot leak stats, text, identity or mana',async()=>{
+  const {g,h}=setup();
+  const {runTool}=await import('../src/tools.js');
+  g.cards.put({name:'Krosan Colossus',type_line:'Creature',power:'9',toughness:'9',oracle_text:'Morph {6}{G}{G}'});
+  const reply=await runTool({game:g,cards:g.cards},'player_cast',{card:'Krosan Colossus',free:true,note:'face down'});
+  expect(reply+g.agentSnapshot()+JSON.stringify(g.publicView())).not.toMatch(/Krosan|Morph \{6\}/);
+  expect(g.publicView().human.battlefield[0].size).toBe('2/2');
+  const id=h.battlefield[0].id;
+  g.endTurn();
+  expect(()=>g.playerPay('{1}',{tap:[id]})).toThrow();
+  g.turnFaceUp(id,{side:'player',cost:'{0}'});
+  expect(g.publicView().human.battlefield[0].size).toBe('9/9');
+});
+
+test('paper morph can be anonymous until its reveal',()=>{
+  const {g,h}=setup();
+  g.playerCast('Face-down creature',{note:'face down',free:true});
+  const id=h.battlefield[0].id;
+  expect(()=>g.turnFaceUp(id,{side:'player',cost:'{0}'})).toThrow();
+  g.turnFaceUp(id,{side:'player',cost:'{0}',name:'Llanowar Elves'});
+  expect(h.battlefield[0].name).toBe('Llanowar Elves');
+});
+
+test('repeating an exile cast requires a second real card',()=>{
+  const {g,h}=setup();
+  g.playerInfo({exile_add:['Sol Ring']});
+  const cast=()=>g.playerCast('Sol Ring',{from:'exile',free:true});
+  cast();
+  expect(cast).toThrow(/exile/);
+  expect(h.battlefield).toHaveLength(1);
+  g.playerInfo({exile_add:['Sol Ring']});
+  cast();
+  expect(h.battlefield).toHaveLength(2);
+});

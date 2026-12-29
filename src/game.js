@@ -458,15 +458,18 @@ export class Game {
     return [msg, `→ ${finalZone}${dest === 'battlefield' ? ` as ${card.id}` : ''}.`, extra, warnings.join('; '), say].filter(Boolean).join(' ');
   }
 
-  turnFaceUp(id, {cost, tap} = {}) {
-    const c = this.s.agent.battlefield.find(card => card.id === id);
+  turnFaceUp(id, {cost, tap, side = 'agent', name} = {}) {
+    side = this.side(side);
+    const c = this.s[side].battlefield.find(card => card.id === id);
     if (!c?.hiddenName) throw new Error('Choose a face-down creature by ID.');
     if (!cost) throw new Error('Specify the turn-up cost or {0} for an effect.');
-    this.payForPlayer(cost, {side:'agent', tap, what:'turn face up'});
-    c.name = c.hiddenName;
+    const revealed = c.hiddenName === 'Face-down creature' ? name : c.hiddenName;
+    if (!revealed || revealed === 'Face-down creature') throw new Error('Ask for the revealed card name.');
+    const payment = this.payForPlayer(cost, {side, tap, what:'turn face up'});
+    c.name = revealed;
     delete c.hiddenName;
     this.spotlight(c, 'turned face up');
-    return this.log('agent', c.name + ' turned face up.');
+    return [this.log(side === 'human' ? 'player' : 'agent', c.name + ' turned face up.'), ...payment.notes].join(' ');
   }
 
   activate(ref, { tapSelf = false, tap = [], description = '' } = {}) {
@@ -1143,7 +1146,8 @@ export class Game {
   // Colors of a side's commander(s), for Command Tower and friends.
   commanderColors(side) {
     const colors = new Set();
-    for (const z of ALL_ZONES) for (const c of this.s[side][z] || []) if (c.commander) for (const col of this.cards?.get(c.name)?.color_identity || []) colors.add(col);
+    for (const c of this.commandersOf(side))
+      for (const col of this.cards?.get(c.name)?.color_identity || []) colors.add(col);
     return [...colors];
   }
 
@@ -1168,6 +1172,7 @@ export class Game {
     const out = { sources: [], unknown: [], tapped: 0 };
     for (const c of this.s[side].battlefield) {
       if (exclude.includes(c.id) || (only && !only.includes(c.id))) continue;
+      if (c.hiddenName) continue;
       let options = manaOptions(c, ctx);
       if (options === null) {
         // A card we can't look up. If the player says they tapped it, believe them.
@@ -1271,10 +1276,16 @@ export class Game {
     const h = this.s.human;
     const who = this.s.playerName;
     if (!name) throw new Error('card is required.');
+    const morph = /\bface[ -]down\b/i.test(note || '') || name === 'Face-down creature';
+    if (morph) {
+      cost ??= '{3}';
+      note = 'face down';
+      from ??= 'hand';
+    }
     const known = this.cards?.get(name);
     const face = known?.faces?.find((f) => f.name.toLowerCase() === String(name).toLowerCase().trim());
     const cardName = face?.name || known?.name || String(name).trim();
-    if (this.cards?.isType(cardName, 'land') === true) throw new Error(`${cardName} is a land: lands are played, not cast. Record it with player_permanent add.`);
+    if (!morph && this.cards?.isType(cardName, 'land') === true) throw new Error(`${cardName} is a land: lands are played, not cast. Record it with player_permanent add.`);
     const inCommand = this.indexOf(h.command, name);
     if (!from && inCommand < 0) {
       // Their commander, but not in the command zone: it can't be in their hand.
@@ -1291,6 +1302,8 @@ export class Game {
     } else if (['graveyard', 'exile'].includes(from)) {
       const i = this.indexOf(h[from], name);
       if (i >= 0) card = h[from][i];
+      if (from === 'exile' && (!card || nameKey(card.name) !== nameKey(cardName)))
+        throw new Error('No matching card in exile. Confirm the exiled card before recording it with player_info.');
     }
     const printed = this.printedCost(cardName);
     if (!free && cost === undefined && printed === null) throw new Error(`I don't know ${cardName}'s mana cost. Call lookup_card first, or pass cost.`);
@@ -1298,21 +1311,25 @@ export class Game {
     let paid = 'without paying its mana cost';
     let notes = [];
     if (!free || tax) {
-      const r = this.payForPlayer(free ? '{0}' : cost ?? printed, { tap, x, tax, what: cardName });
+      const r = this.payForPlayer(free ? '{0}' : cost ?? printed, { tap, x, tax, what: morph ? 'face-down creature' : cardName });
       paid = r.tapped ? `paid ${r.full}: tapped ${r.tapped}` : `paid ${r.full}`;
       notes = r.notes;
     }
     if (card) this.take('human', from, card.id);
     const c = card || this.mk(cardName, 'p');
     if (from === 'command' && card?.commander) h.commanderCasts[card.name] = (h.commanderCasts[card.name] || 0) + 1;
-    const isPermanent = this.cards?.isType(cardName, 'instant') !== true && this.cards?.isType(cardName, 'sorcery') !== true;
+    if (morph) {
+      c.hiddenName = c.name;
+      c.name = 'Face-down creature';
+    }
+    const isPermanent = morph || (this.cards?.isType(cardName, 'instant') !== true && this.cards?.isType(cardName, 'sorcery') !== true);
     const dest = resolvesTo || (isPermanent ? 'battlefield' : 'graveyard');
     const flashback = from === 'graveyard' && /\bflashback\b/i.test(note || '');
     const finalZone = flashback ? 'exile' : dest === 'countered' ? 'graveyard' : dest;
     const extra = this.place('human', finalZone, c);
     if (from === 'hand') this.leftHand(cardName);
     const t = targets ? ` targeting ${targets}` : '';
-    const msg = this.log('player', `cast ${cardName}${t}${dest === 'countered' ? ' — it was countered' : ''}${note ? ` (${note})` : ''}; ${paid}`);
+    const msg = this.log('player', `cast ${c.name}${t}${dest === 'countered' ? ' — it was countered' : ''}${note ? ` (${note})` : ''}; ${paid}`);
     return [`${msg}.`, `→ ${finalZone}${dest === 'battlefield' ? ` as ${c.id}` : ''}.`, extra, notes.length ? `Note: ${notes.join('; ')}.` : ''].filter(Boolean).join(' ');
   }
 
@@ -1377,6 +1394,7 @@ export class Game {
     const ref = id || name;
     if (action === 'remove') {
       const card = this.take('human', 'battlefield', ref);
+      if (card.hiddenName === 'Face-down creature' && id && name && name !== card.name) card.hiddenName = name;
       const extra = this.place('human', to, card);
       return [this.log('player', `${card.name} left the battlefield → ${to}`), extra].filter(Boolean).join(' ');
     }
