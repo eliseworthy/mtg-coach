@@ -221,7 +221,24 @@ export class Game {
     this.automaticEffect(side, `Giada added ${count} +1/+1 counters to ${card.name} on entry.`);
   }
 
+  resolveSkullclamp(card) {
+    // Check the old attachments before the host (including a token) disappears.
+    for (const equipment of this.attachmentsOf(card)) {
+      if (equipment.name !== 'Skullclamp') continue;
+      const side = this.byId(equipment.id).side;
+      let drawn = 2;
+      if (side === 'agent') {
+        drawn = Math.min(2, this.s.agent.library.length);
+        this.drawCards(2, {quiet:true});
+      } else this.joinedHand(null, 2);
+      const who = side === 'agent' ? 'Opponent' : this.s.playerName;
+      const empty = drawn < 2 ? ' Attempted to draw from an empty library. Check for game loss.' : '';
+      this.automaticEffect(side, `Skullclamp: ${card.name} died. ${who} drew ${drawn} cards.${empty}`);
+    }
+  }
+
   place(side, zone, card, { entering = true, existing, keepZone = false, position = 'top', tapped } = {}) {
+    if (zone === 'graveyard' && card.enteredTurn != null && this.isCreature(card)) this.resolveSkullclamp(card);
     const c = { ...card };
     if (zone !== 'battlefield' && c.hiddenName) {
       c.name = c.hiddenName;
@@ -879,7 +896,16 @@ export class Game {
       let changed = false;
       for (const side of ['agent', 'human']) {
         for (const a of [...this.s[side].battlefield]) {
-          if (!a.attachedTo || this.byId(a.attachedTo)) continue;
+          if (!a.attachedTo) continue;
+          const host = this.byId(a.attachedTo);
+          if (host && a.name === 'Skullclamp') {
+            const size = this.currentPT(host.card);
+            if (size && Number(size.split('/')[1]) <= 0) {
+              notes.push(this.moveCard(host.card.id, 'graveyard', {from:'battlefield', side:host.side}));
+              changed = true;
+            }
+          }
+          if (this.byId(a.attachedTo)) continue;
           changed = true;
           if (this.attachKind(a) === 'aura') {
             this.place(side, 'graveyard', this.take(side, 'battlefield', a.id));

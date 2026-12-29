@@ -139,3 +139,48 @@ test('Lathril creates tokens for damage actually dealt exactly once on retry',()
   for(let i=0;i<2;i++)g.combatDamage('player',[{source:c.id,amount:3}]);
   expect(a.battlefield.filter(c=>c.token&&g.hasSubtype(c,'Elf'))).toHaveLength(3);
 });
+
+function clampMatch() {
+  const ctx=setup();
+  ctx.define('Skullclamp','Artifact — Equipment','{1}','Equipped creature gets +1/-1.\nWhenever equipped creature dies, draw two cards.\nEquip {1}');
+  return ctx;
+}
+
+test('Skullclamp resolves a lethal equip and only reports the number drawn',async()=>{
+  const {g,a,put}=clampMatch();
+  const {runTool}=await import('../src/tools.js');
+  const clamp=put('Skullclamp','agent');
+  const creature=put('Llanowar Elves','agent');
+  const n=a.hand.length;
+  const msg=await runTool({game:g,cards:g.cards},'attach',{card:clamp.id,to:creature.id,free:true});
+  expect(a.hand.length).toBe(n+2);
+  expect(msg).toMatch(/Skullclamp.*drew 2/);
+  expect(msg).not.toContain('Forest');
+  expect(clamp.attachedTo).toBeUndefined();
+  expect(a.graveyard[0].id).toBe(creature.id);
+  g.settleAttachments();
+  expect(a.hand.length).toBe(n+2);
+});
+
+test.each(['graveyard','exile','hand'])('Skullclamp on a stolen creature going to %s draws for equipment controller only on death',dest=>{
+  const {g,a,h,put,define}=clampMatch();
+  define('Bear','Creature — Bear','{1}{G}','',{power:'2',toughness:'2'});
+  const clamp=put('Skullclamp');
+  const c=put('Bear');
+  g.attach(clamp.id,c.id,{side:'player',free:true});
+  g.changeControl(c.id,'agent');
+  const n=a.hand.length;
+  g.moveCard(c.id,dest);
+  expect(a.hand.length).toBe(n);
+  expect(h.handCount).toBe(dest==='graveyard'?9:dest==='hand'?8:7);
+});
+
+test('a dying token also triggers Skullclamp',()=>{
+  const {g,h,put}=clampMatch();
+  const clamp=put('Skullclamp');
+  g.playerPermanent({action:'add',name:'Elf',token:true,note:'1/1 Elf creature'});
+  g.attach(clamp.id,'Elf',{side:'player',free:true});
+  g.playerPermanent({action:'remove',name:'Elf'});
+  expect(h.handCount).toBe(9);
+  expect(h.graveyard).toHaveLength(0);
+});

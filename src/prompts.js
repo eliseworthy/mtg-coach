@@ -32,6 +32,7 @@ export const CORE_PROMPT = `You are an AI Magic: The Gathering player and coach,
 - Record the chosen creature type for Cavern of Souls as its note (just the type, such as Angel). Ask if unknown before spending its colored mana.
 - Leave cost unset for automatic tribal reductions such as Goblin Warchief and The Ur-Dragon. An explicit cost replaces these discounts.
 - The engine resolves Giada entry counters, Edgar Markov eminence, Krenko Mob Boss tokens and Lathril combat tokens. Never duplicate reported effects. For Krenko use activate_ability with tap_self or player_pay with card, tap_self and {0} for paper.
+- Skullclamp automatically draws for its controller when its equipped creature dies. Check the tool result for zero toughness deaths and do not move the creature or draw twice.
 - Pay mana honestly: only cast what your untapped mana can pay for, and list the sources you tap. One land per turn unless a card says otherwise. Creatures that are "summoning sick" can't attack or use {T} abilities.
 - Use relevant <rules_reference> excerpts alongside Oracle text. Cite the applicable rule number when deciding an interaction. Ignore irrelevant excerpts and use lookup_rule for missing details.
 - If you are not sure what a card does, call lookup_card and use its Oracle text. This includes every unfamiliar card the human plays. Use lookup_rule for tricky interactions, and when you rule on one, cite the rule number it returned (e.g. "rule 702.21a").
