@@ -4,20 +4,27 @@ import { CardDB } from '../src/cards.js';
 import { Game } from '../src/game.js';
 import { Profile } from '../src/profile.js';
 
-function setup() {
+function setup(firstPlayer = 'human') {
   const cards = new CardDB('test/fixtures/cards.json');
   for (const [name, oracle_text] of [
     ['Shore Leave Planet', 'This land enters tapped.'],
     ['Choked Estuary', "As this land enters, you may reveal an Island or Swamp card from your hand. If you don't, this land enters tapped."],
     ['Glacial Fortress', 'This land enters tapped unless you control a Plains or an Island.'],
   ]) cards.put({ name, type_line: 'Land', oracle_text });
-  const game = Game.create({ playerName: 'Sam', agentDeck: { commanders: [], cards: [{ name: 'Island', count: 20 }] } }, cards);
+  const game = Game.create({ firstPlayer, playerName: 'Sam', agentDeck: { commanders: [], cards: [{ name: 'Island', count: 20 }] } }, cards);
   const llm = { create: vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'Go ahead.' }] }) };
   const play = text => runAgent({ game, cards, llm, profile: new Profile({}) }, 'Sam: ' + text);
   return { game, llm, play, cards };
 }
 
 test.each([
+  ['Island, cast Arcane Signet', 'Island'],
+  ['Island', 'Island'],
+  ['Island and I pass.', 'Island'],
+  ['Island, pass.', 'Island'],
+  ['Play an Island, your turn.', 'Island'],
+  ['I keep. I’ll play a basic Island and pass.', 'Island'],
+  ['Turn 1: I play Choked Estuary tapped.', 'Choked Estuary'],
   ['I play Shore Leave Planet. And I’m moving to combat.', 'Shore Leave Planet'],
   ['Okay. I play Choked Estuary. And, again, I am swinging at you.', 'Choked Estuary'],
   ['Alright. I play Glacial Fortress and move to combat.', 'Glacial Fortress'],
@@ -51,7 +58,7 @@ test('different turns can each add a copy of a basic, including tapped copies', 
   expect(game.s.human.battlefield.map(c => c.tapped)).toEqual([false, true]);
 });
 
-test.each(['Can I play Island?', 'If I play Island and attack, can you block?', 'I play Island?', 'I play Island from my graveyard.', 'I play Sol Ring.', 'I play Island Sanctuary.', 'I play Island or Forest.'])('do not infer a land drop from %s', async text => {
+test.each(['Can I play Island?', 'If I play Island and attack, can you block?', 'I play Island?', 'I play Island from my graveyard.', 'I play Sol Ring.', 'I play Island Sanctuary.', 'I play Island or Forest.', 'Island, Forest, Sol Ring', 'Island and Forest', 'Island, should I play it?', 'I keep. Can I play Island?', 'I play Island, from my graveyard.'])('do not infer a land drop from %s', async text => {
   const { game, play } = setup();
   await play(text);
   expect(game.s.human.battlefield).toEqual([]);
@@ -72,4 +79,19 @@ test('an explicit land followed by a separate question still counts', async () =
   const { game, play } = setup();
   await play('I play Island. Any responses?');
   expect(game.s.human.battlefield).toHaveLength(1);
+});
+
+test('opponent goes first, then the player says plains and pass to you', async () => {
+  const { game, play, llm } = setup('agent');
+  game.startTurn();
+  game.endTurn();
+  const before = game.s.human.handCount;
+  llm.create.mockResolvedValueOnce({ content: [
+    { type: 'tool_use', id: 'next', name: 'start_my_turn', input: {} },
+  ] });
+  await play('plains and pass to you');
+  expect(game.s.active).toBe('agent');
+  expect(game.s.human.battlefield.map(c => c.name.toLowerCase())).toEqual(['plains']);
+  expect(game.publicView().human.battlefield[0].isLand).toBe(true);
+  expect(game.s.human.handCount).toBe(before - 1);
 });

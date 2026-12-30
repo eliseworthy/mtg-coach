@@ -122,11 +122,15 @@ function recordLandPlay(game, text) {
   const { s, cards } = game;
   const prefix = s.playerName + ': ';
   if (s.over || s.active !== 'human' || !text.startsWith(prefix)) return null;
-  const message = text.slice(prefix.length).trim().replace(/^(?:(?:ok(?:ay)?|alright|all right|so)[.,!]?\s+)*/i, '');
+  // Strip opening announcements only, never arbitrary preceding sentences.
+  const message = text.slice(prefix.length).trim()
+    .replace(/^(?:(?:ok(?:ay)?|alright|all right|so|(?:i )?keep(?: my hand)?|turn (?:one|1))\b[.,!:]?\s+)*/i, '');
   const [sentence] = message.split(/[.!\n]/);
   if (sentence.includes('?')) return null;
-  const [clause] = sentence.split(/,?\s+(?:and|then|pass|your turn)\b/i);
-  const play = clause.trim().match(/^i play\s+(?:(?:an?|my)\s+)?(?:basic\s+)?(.+?)(?:\s+(untapped|tapped))?$/i);
+  // Preserve commas in card names and reject lists of opening-hand cards.
+  const [clause] = sentence.split(/(?:,\s*|\s+)(?:(?:and |then )?(?:your turn|(?:i )?(?:pass|cast|tap|equip|attack|move|swing))|then)\b/i);
+  const announcement = clause.trim().replace(/^(?:(?:i(?:['’]ll| will)? )?(?:play|drop)|i['’]m playing)\s+/i, '');
+  const play = announcement.match(/^(?:(?:an?|my)\s+)?(?:basic\s+)?(.+?)(?:\s+(untapped|tapped))?$/i);
   if (!play) return null;
   const raw = play[1].trim();
   const card = cards?.get(raw);
