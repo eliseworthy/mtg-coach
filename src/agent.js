@@ -3,7 +3,7 @@
 // replies in plain text.
 import { publicPermanents, reference } from './rule-topics.js';
 import { TOOLS, runTool } from './tools.js';
-import { expectedPlays, missingPlays, typedSequence } from './play-intent.js';
+import { expectedPlays, missingPlays, typedSequence, passesPriority, splitLandPass, declaredPart } from './play-intent.js';
 import { systemBlocks } from './prompts.js';
 
 const MAX_STEPS = 18;
@@ -170,44 +170,33 @@ function askingAboutPlay(message) {
   return /\?|^(?:wait\b|why |what |when |where |how |is |does |did |would |should |could |can |if )|\bbut (?:can|is|does|would|could) /i.test(message);
 }
 
-function passesPriority(message) {
-  const reply = message.toLowerCase().replace(/’/g, "'").replace(/[.! ,]+$/, '').replace(/^(?:alas|ok(?:ay)?|sure|yeah)[, ]+/, '');
-  // A conversational lead-in can precede a clear decline. Never strip a
-  // trailing action, e.g. "no, wait, I cast ...".
-  const words = reply.split(/[,!. ]+/);
-  const fillers = /^(?:oh|dear|wow|ugh+|ha+|wa+h+|well|ah+|sadly|unfortunately|alas|okay|ok|nah|oof|yikes)$/;
-  while (words.length > 1 && fillers.test(words[0])) words.shift();
-  if (/^(?:nah|nope|no|no responses?|nothing from me)$/.test(words.join(' '))) return true;
-  if (/^(?:not (?:to|on) (?:the )?(?:cast|casting|spell|that)|(?:i'm |i am |i'm all )?done responding|i (?:have no|don't have (?:a|any)) responses?)$/.test(reply)) return true;
-  return /^(?:no(?:pe)?(?: responses?)?|nothing)(?: from me| here)?$/.test(reply)
-    || /^(?:i )?pass(?: priority| to you)?$/.test(reply)
-    || /^(?:resolve(?: it)?|(?:it|that) resolves|let (?:it|that) (?:resolve|through))$/.test(reply)
-    || /^(?:continue|resolves|go ahead|ok(?:ay)?|sure|yep|yes|all good|go|sounds good)$/.test(reply);
-}
-
 // onStep is called after every model call + tool round, so the server can
 // save progress and the UI can show plays as they happen.
 export async function runAgent({ game, cards, rules, profile, llm, onStep }, userText) {
   const s = game.s;
   const prefix = s.playerName + ': ';
-  const question = userText.startsWith(prefix) ? userText.slice(prefix.length).split('\n\n')[0].trim() : '';
+  const message = userText.startsWith(prefix) ? userText.slice(prefix.length).split('\n\n')[0].trim() : '';
+  const question = declaredPart(message);
   const readOnly = askingAboutPlay(question);
   const pending = s.stack?.at(-1);
   const responseTo = pending?.waiting ? pending.card.id : null;
   let resolvingResponse = false;
-  const passes = passesPriority(question);
+  const lastOpponent = s.transcript.findLast(t => t.role === 'opponent')?.text;
+  const passes = pending && passesPriority(message, lastOpponent);
   if (!s.over && question && !readOnly) {
     if (s.combat) s.combat.waiting = false;
     if (pending && passes) pending.waiting = false;
   }
   const sequence = !readOnly && s.active === 'human' ? typedSequence(question,game) : [];
   const sequenceLand = sequence.length && game.isLand({name:sequence[0]});
-  const land = readOnly || s.stack?.length || s.combat?.waiting ? null : recordLandPlay(game, sequenceLand ? prefix+sequence[0] : userText);
+  const handoff = splitLandPass(message);
+  const landText = sequenceLand ? sequence[0] : handoff || question;
+  const land = readOnly || s.stack?.length || s.combat?.waiting || !landText ? null : recordLandPlay(game, prefix+landText);
   // Only advance automatically for an unambiguous basic-land-and-pass.
   // A land with triggers or additional plays still needs the normal turn loop.
   const simpleBoard = land && !s.human.battlefield.concat(s.agent.battlefield).some(c =>
     /\blandfall\b|whenever .*land .*enters|at the beginning of .*end step/i.test(c.tokenText || game.cards?.oracle(c.name) || ''));
-  const landPass = simpleBoard && !s.combat && /^(?:i play(?:ed)? (?:an? )?)?(?:mountain|forest|plains|island|swamp|wastes)\s*(?:,\s*| and )(?:i )?(?:pass(?: to you)?|your turn)[.!]*$/i.test(question);
+  const landPass = simpleBoard && !s.combat && handoff;
   const started = landPass ? game.startTurn() : null;
   const attackDeclared = declaresAttack(question);
   const namedAttack = attackDeclared && question.match(/(?:attack|swing)\s+(?:at you\s+)?with\s+([^,.!]+)[.!]*$/i);
@@ -228,10 +217,11 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
   let equipPending = plays.some(play => play.label === 'equip');
   let rechecked = false;
   let invalidBlocks = false;
-  const ref = await reference(rules, game, question);
+  const ref = await reference(rules, game, message);
   let checkedEntry = false;
   const respondingToPass = responseTo && passes && !readOnly;
   const guidance = started ? '\nThe player passed and your turn ALREADY started. '+started+' Play your turn now. Do not start again.'
+    : responseTo && !passes && /^(yes|yep|yeah)[.!]*$/i.test(message) ? '\nThe player may have a response. Ask what they want to do and keep the spell pending.'
     : respondingToPass ? '\nThe player passed on your pending spell. Resolve it now with resolve_top. Do not ask again.'
     : readOnly ? '\nAnswer the question only. The game is paused. Do not pass priority or advance the turn.' : '';
   const shorthand = sequence.length ? '\nThe player named these cards in order: '+sequence.join(' → ')+'. Process each legal play once. Stop at any unpaid cost.' : '';
@@ -306,7 +296,7 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
         s.messages.push({role:'user',content:[{type:'text',text:'The player already passed. Resolve the pending spell with resolve_top and continue. Do not request confirmation.'}]});
         continue;
       }
-      const declined = /(?:can[’']t|cannot|unable to|isn[’']t able|summoning sick|doesn[’']t have haste|too little mana|short (?:on|of)|not enough mana)/i.test(opponent);
+      const declined = /(?:can[’']t|cannot|unable to|isn[’']t able|summoning sick|just (?:came down|entered)|needs? to wait|has to wait|next turn before|too soon|doesn[’']t have haste|too little mana|short (?:on|of)|not enough mana)/i.test(opponent);
       if (sick && missing.some(p => p.label === 'attack') && !declined && game.isSick(sick)) {
         const text = sick.name.split(',')[0]+' just came down this turn. Without haste, that attack has to wait until your next turn.';
         s.messages[s.messages.length-1] = {role:'assistant',content:[{type:'text',text}]};
