@@ -18,3 +18,11 @@ The script runs each revision's own game, tools, prompt builder and agent. It su
 - Reviewing the supplied game transcripts showed repetitive prompts, duplicate coaching and internal corrections leaking into dialogue. The updated instructions ask one decision at a time and keep routine plays short.
 
 No live generation was scored. Scripted replies measure state changes, turn handling and message delivery. They cannot establish personality, strategic accuracy, or how often a model selects the correct tool. A fresh game with the same deck and persona remains the best check of tone.
+
+## Live follow-up
+
+Run `node --env-file=.env audit/live-conversation.mjs --live` for a billable synthetic replay. The script checks the board after each exchange and prints the actual dialogue for review. It uses a local rules file, not production Pinecone. Use `--timing-only` to isolate response timing.
+
+An initial fixture backdated Dwalin on round one despite a conflicting event log. That run was discarded. With an actual turn change, the starting build passed 12/12 board checks but attempted the wrong turn tool once. It gave a contradictory explanation of responding to a mana ability and repeated a long haste explanation. An intermediate run twice chose the opponent attack tool for human IDs.
+
+The follow-up full replay passed 12/12 with zero tool errors. It still produced two generic closing questions. Both are now covered by deterministic tests. A separate two-message replay with local rules retrieval kept the stack paused during a timing question and accepted the subsequent decline. The full paired runs used the model without the optional rules service. These are individual samples, not statistical evidence of reliability.

@@ -220,10 +220,15 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
   const ref = await reference(rules, game, message);
   let checkedEntry = false;
   const respondingToPass = responseTo && passes && !readOnly;
+  const passingTurn = s.active === 'human' && !pending && !s.combat?.waiting &&
+    /^(?:(?:ok(?:ay)?|nice|thanks|nope)[,!. ]+)?(?:pass(?: to you)?|your turn|i['’]m done|go)[.!]*$/i.test(message);
   const guidance = started ? '\nThe player passed and your turn ALREADY started. '+started+' Play your turn now. Do not start again.'
     : responseTo && !passes && /^(yes|yep|yeah)[.!]*$/i.test(message) ? '\nThe player may have a response. Ask what they want to do and keep the spell pending.'
     : respondingToPass ? '\nThe player passed on your pending spell. Resolve it now with resolve_top. Do not ask again.'
-    : readOnly ? '\nAnswer the question only. The game is paused. Do not pass priority or advance the turn.' : '';
+    : readOnly && pending && /\brespond after\b|\bafter (?:it|that|the spell) resolves\b/i.test(message)
+      ? '\nAnswer briefly. The spell is still pending. After resolution the active player gets priority first and the other player may act when priority passes. Distinguish responding to a spell from acting on a permanent. Do not advance.'
+    : readOnly ? '\nPause the game. Answer just the question in one or two sentences unless they ask for detail. No follow-up question or extra coaching for a simple rules check.'
+    : passingTurn ? '\nThe human is passing their turn. Start yours with start_my_turn, not end_my_turn.' : '';
   const shorthand = sequence.length ? '\nThe player named these cards in order: '+sequence.join(' → ')+'. Process each legal play once. Stop at any unpaid cost.' : '';
   const recorded = land
     ? `\nAlready recorded this play: ${land.name} (${land.id}) from hand. Do not add it again. Check entry conditions and use player_permanent update if needed.`
@@ -279,15 +284,31 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
     const said = content.filter(b => b.type === 'text').map(b => b.text.trim()).join('\n\n');
     const voices = splitVoices(said);
     const opponent = voices.filter(v => v.role === 'opponent').map(v => v.text).join(' ');
+    const routine = s.active === 'human' && !s.stack?.length && (!s.combat || s.combat.resolved)
+      && !s.over && !readOnly && !actions.some(a => a.error);
+    // Only trim a standalone closing prompt after a substantive sentence.
+    // Never drop a target choice, a block request, or a pending response.
+    const closing = /([.!])\s+(?:anything else(?: this turn)?(?:,? or (?:are you )?passing)?\?|go ahead(?: with your second main phase or pass)?[.!]|your move[.!]|are you attacking,? or (?:is that it|passing)\?|your turn['’]s done\?)$/i;
+    const reply = routine ? opponent.replace(closing, '$1') : opponent;
     const publish = () => {
       for (const role of ['opponent', 'coach']) {
-        const text = role === 'opponent' ? opponent : voices.filter(v => v.role === role).map(v => v.text).join('\n\n');
+        if (role === 'coach' && sick && s.coaching === 'light' && /summoning sick/i.test(opponent) && !readOnly) continue;
+        const text = role === 'opponent' ? reply : voices.filter(v => v.role === role).map(v => v.text).join('\n\n');
         if (text) entries.push({role, text, ts: Date.now()});
       }
       s.transcript.push(...entries);
     };
 
-    const uses = content.filter((b) => b.type === 'tool_use');
+    // Normalize only a declared attack with exact player-owned IDs. Leave
+    // signed model content intact and use the normal legality checks below.
+    const uses = content.filter(b => b.type === 'tool_use').map(call => {
+      const ids = call.input?.attackers;
+      if (call.name === 'attack' && attackDeclared && s.active === 'human' &&
+          (!call.input?.target || ['you','agent'].includes(call.input.target)) &&
+          Array.isArray(ids) && ids.length && ids.every(id => game.byId(id)?.side === 'human'))
+        return {...call, name:'player_attack'};
+      return call;
+    });
     console.log(`[agent] step ${step + 1}: ${secs}s${uses.length ? ` → ${uses.map((u) => u.name).join(', ')}` : ' → reply'}${resp.usage ? ` (in ${resp.usage.input_tokens}, cached ${resp.usage.cache_read_input_tokens || 0}, out ${resp.usage.output_tokens})` : ''}`);
     if (!uses.length) {
       const missing = missingPlays(plays, actions, s);
@@ -418,7 +439,7 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
     }
     if (uses.some(u => ['resolve_top','attach','player_attack','resolve_combat','player_cast'].includes(u.name))) {
       const board = s.human.battlefield.filter(c => game.isCreature(c) || game.attachKind(c))
-        .map(c => game.cardLine(c, {withText:false}));
+        .map(c => game.cardLine(c, {withText:false,sick:true}));
       results.push({type:'text', text:[
         'Updated after these actions. Continue only what the player requested.',
         game.pendingSummary(), game.manaLine('human'), ...board,

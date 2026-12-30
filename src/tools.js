@@ -63,7 +63,7 @@ export const TOOLS = [
     tap: list('Other permanents you tap to pay.'),
     description: str('What the ability does / what you chose.'),
   }, ['card']),
-  tool('attack', 'Declare attackers. Taps them (unless they have vigilance) and checks summoning sickness. Then ask the player how they block and WAIT for the answer.', {
+  tool('attack', 'Only for your own attackers on the agent turn. Use player_attack for the human. Taps them (unless they have vigilance) and checks summoning sickness. Then ask the player how they block and WAIT for the answer.', {
     combat: num('Combat number, default 1'),
     attackers: list('Ids of attacking creatures.'),
     target: str('Who/what is attacked (default: the player; or a planeswalker id).'),

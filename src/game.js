@@ -1793,7 +1793,8 @@ export class Game {
     const bits = [`${card.id} ${card.name}`];
     const flags = [];
     if (card.tapped) flags.push('tapped');
-    if (sick && this.isSick(card)) flags.push('summoning sick');
+    const summoningSick = sick && this.isSick(card);
+    if (summoningSick) flags.push('summoning sick');
     if (card.token) flags.push(`token${card.tokenText ? `: ${card.tokenText}` : ''}`);
     if (card.counters) flags.push(`counters: ${countersText(card.counters)}`);
     const on = this.attachmentsOf(card);
@@ -1808,6 +1809,8 @@ export class Game {
     }
     if (card.note) flags.push(card.note);
     if (flags.length) bits.push(`(${flags.join('; ')})`);
+    if (sick && !summoningSick && this.isCreature(card))
+      bits.push(this.hasKeyword(card,'haste') ? '(has haste)' : '(controlled since turn start)');
     const text = withText && !card.token ? this.cards?.text(card.name) : '';
     if (text) bits.push(`— ${text}`);
     return bits.join(' ');

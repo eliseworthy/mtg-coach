@@ -18,6 +18,7 @@ const RULE_NUMBER = /^\s*\d{3}(?:\.\d+[a-z]?)?\.?\s*$/i;
 // Prefer the governing subrules over incidental mentions in examples.
 // Only use IDs present in the installed edition.
 const anchors = new Map([
+  ['priority', '117.3b'], ['mana ability', '605.3b'], ['haste', '702.10b'],
   ['mill', '701.17a'], ['scry', '701.22a'], ['surveil', '701.25a'], ['populate', '701.36a'],
   ['discover', '701.57a'], ['flashback', '702.34a'], ['madness', '702.35a'],
   ['morph', '702.37a'], ['megamorph', '702.37b'], ['dredge', '702.52a'],

@@ -104,3 +104,9 @@ test('a single colloquial topic reserves its governing rule despite irrelevant s
   expect(await rules.search('I flickered Secret Card',1)).toContain('400.7');
   expect(search.mock.calls[0][0]).toBe('blink');
 });
+
+test('a timing question searches priority without sending private prose', async () => {
+  const ctx=fixture();
+  await runAgent(ctx,'Sam: Can I respond after it resolves?');
+  expect(ctx.search.mock.calls[0][0]).toBe('priority');
+});

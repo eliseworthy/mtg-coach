@@ -46,6 +46,8 @@ export async function reference(rules, game, question, entered = []) {
   try {
     const number = String(question).match(/\b\d{3}\.\d+[a-z]?\b/i)?.[0];
     const topics = ruleTopics(question);
+    if (/\brespond after\b|\bafter (?:it|that|the spell) resolves\b/i.test(question)) topics.push('priority');
+    if (/\bmana abilities\b/i.test(question)) topics.push('mana ability');
     const combat = /\b(?:attack|attacking|block|blocking|combat|swing|damage)\b/i.test(question);
     const cards = entered.length ? entered : combat ? publicPermanents(game) : [];
     for (const c of cards) {

@@ -535,3 +535,65 @@ test('a failed block cannot silently become no blocks and lethal damage',async()
   await conversation(ctx,'Hit me',['declare_blocks',{blocks:[]}],['resolve_combat']);
   expect(ctx.game.s.human.life).toBe(-4);
 });
+
+test('differentiate fresh creatures from creatures already controlled before equipping',()=>{
+  const ctx=match();
+  ctx.game.startTurn();
+  ctx.game.endTurn();
+  const id=creature(ctx,'human','Scout',1,1);
+  const card=ctx.game.byId(id).card;
+  expect(ctx.game.agentSnapshot()).toContain('Scout (controlled since turn start)');
+  card.enteredTurn=ctx.game.s.turn;
+  expect(ctx.game.agentSnapshot()).toContain('Scout (summoning sick)');
+});
+
+test('drop routine closing prompts but preserve an outstanding response',async()=>{
+  const ctx=match();
+  ctx.game.startTurn();
+  ctx.game.endTurn();
+  const llm={create:async()=>({content:[{type:'text',text:'Sol Ring resolves. Anything else?'}]})};
+  const result=await runAgent({...ctx,llm},ctx.game.s.playerName+': Okay.');
+  expect(result.entries[0].text).toBe('Sol Ring resolves.');
+  ctx.game.s.stack=[{side:'agent',card:ctx.game.mk('Sol Ring'),waiting:true}];
+  const reply=await runAgent({...ctx,llm},ctx.game.s.playerName+': Wait.');
+  expect(reply.entries[0].text).toContain('Anything else?');
+});
+
+test('a declared swing using the wrong tool routes only exact player IDs',async()=>{
+  const ctx=match();
+  ctx.game.startTurn();
+  ctx.game.endTurn();
+  const id=creature(ctx,'human','Scout',2,2);
+  const attack=['attack',{attackers:[id]}];
+  const bad=await conversation(ctx,'Waiting',attack);
+  expect(bad.actions[0].error).toBe(true);
+  expect(ctx.game.byId(id).card.tapped).toBe(false);
+  const result=await conversation(ctx,'ok swing',attack,['declare_blocks',{blocks:[]}],['resolve_combat']);
+  expect(result.actions.map(a=>a.tool)).toEqual(['player_attack','declare_blocks','resolve_combat']);
+  expect(result.actions.every(a=>!a.error)).toBe(true);
+  expect(ctx.game.s.agent.life).toBe(38);
+});
+
+test('light coaching does not repeat a summoning sickness explanation',async()=>{
+  const ctx=match();
+  ctx.game.startTurn();
+  ctx.game.endTurn();
+  const id=creature(ctx,'human','Scout',2,2);
+  ctx.game.byId(id).card.enteredTurn=ctx.game.s.turn;
+  const llm={create:async()=>({content:[{type:'text',text:'Scout has summoning sickness. <coach>Scout came down this turn.</coach>'}]})};
+  const result=await runAgent({...ctx,llm},ctx.game.s.playerName+': I swing with Scout');
+  expect(result.entries.map(e=>e.text)).toEqual(['Scout has summoning sickness.']);
+});
+
+test.each([
+  ["Six got through. Your turn's done?",'Six got through.'],
+  ['Boots equipped. Are you attacking, or is that it?', 'Boots equipped.'],
+  ['The trigger is yours. Which creature are you targeting?', 'The trigger is yours. Which creature are you targeting?'],
+])('only trim a routine trailing prompt: %s',async(text,expected)=>{
+  const ctx=match();
+  ctx.game.startTurn();
+  ctx.game.endTurn();
+  const llm={create:async()=>({content:[{type:'text',text}]})};
+  const result=await runAgent({...ctx,llm},ctx.game.s.playerName+': Okay.');
+  expect(result.entries[0].text).toBe(expected);
+});
