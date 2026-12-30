@@ -1,3 +1,4 @@
+import { speechText } from './speech.js';
 import { explain, combatTags } from './learning.js';
 import { api, checked, esc, whenSignedOut } from './api.js';
 import { me, loadMe, initAccount, showSignin, hideSignin, showLimit, gamesLeftLine, openProfile } from './account.js';
@@ -744,10 +745,6 @@ async function loadVoice() {
   return voiceInfo;
 }
 
-function cleanForBrowser(text) {
-  return text.replace(/<\/?coach>/g, ' ').replace(/\b[ctp]\d+\b/g, '').replace(/\{T\}/g, 'tap').replace(/[{}*_#]/g, ' ');
-}
-
 // Browser voices, for when no voice service is reachable. (Careful: Chrome's
 // "Google US English" is a woman's voice.)
 const MALE_VOICES = /\b(daniel|alex|aaron|fred|tom|arthur|rishi|oliver|evan|nathan|reed|rocko|grandpa|google uk english male|microsoft (david|guy|mark|christopher|eric|roger|steffan|andrew|brian))\b/i;
@@ -756,7 +753,9 @@ const FEMALE_VOICES = /\b(samantha|karen|victoria|moira|tessa|ava|allison|susan|
 function browserSay(text, role) {
   return new Promise((resolve) => {
     if (!window.speechSynthesis) return resolve();
-    const u = new SpeechSynthesisUtterance(cleanForBrowser(text));
+    const u = new SpeechSynthesisUtterance(speechText(text));
+    u.lang = 'en-US';
+    if (role === 'coach') u.rate = 0.95;
     const voices = speechSynthesis.getVoices().filter((v) => v.lang.startsWith('en'));
     const male = voices.find((v) => /en-US/i.test(v.lang) && MALE_VOICES.test(v.name)) || voices.find((v) => MALE_VOICES.test(v.name) && !FEMALE_VOICES.test(v.name));
     const female = voices.find((v) => /en-US/i.test(v.lang) && FEMALE_VOICES.test(v.name)) || voices.find((v) => FEMALE_VOICES.test(v.name));

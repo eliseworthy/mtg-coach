@@ -1242,6 +1242,14 @@ await test('speech text reads mana and drops card ids', () => {
   assert.equal(speechText('**Bold** move'), 'Bold move');
 });
 
+await test('spoken coaching expands stats, counters, card names and mana without IDs', () => {
+  assert.equal(speechText('**Dwalin** (p12) is a 3/1. Fíli gives 1/1 tokens +1/+1.'),
+    'Dwalin is a three one. Fee-lee gives one one tokens plus one, plus one.');
+  assert.equal(speechText('Dáin and Võx: {2/W}{R/W}. A -1/-1 counter.'),
+    'Dane and Vox: two or white red or white. A minus one, minus one counter.');
+  assert.equal(speechText('1. Hold up {1}{W}.\n2. Check P/T.'), 'Hold up one white. Check power and toughness.');
+});
+
 await test('keyterms prioritise commanders and the player\'s cards', () => {
   const g = Game.create({ agentDeck, humanDeck, playerName: 'Elise' }, cards);
   const k = keytermsFor(g);
@@ -1311,6 +1319,12 @@ await test('ElevenLabs speaks with the chosen voice, and caches the audio', () =
         await voice.speak('Your move. {2}{G}', { voiceId: 'v1', meter });
         assert.equal(calls.length, before, 'second time comes from the cache');
         assert.deepEqual(metered, [{ kind: 'speak', provider: 'elevenlabs', chars: 'Your move. two green'.length }], 'only the generated line is counted');
+        await voice.speak('Your move. {2}{G}', {voiceId:'v1',role:'coach'});
+        const coach = JSON.parse(calls.at(-1).opts.body);
+        assert.equal(coach.language_code, 'en');
+        assert.equal(coach.voice_settings.speed, 0.95);
+        assert.equal(coach.text, 'Your move. two green');
+        assert.equal(JSON.parse(tts.opts.body).voice_settings, undefined);
         // No voice ID: the server casts by character (what the app does now).
         await voice.speak('You are bluffing.', { persona: 'friendly', role: 'opponent' });
         assert.match(calls.at(-1).url, /\/v1\/text-to-speech\/v1\?/, 'the opponent gets the cast voice');
@@ -1345,6 +1359,8 @@ await test('Deepgram transcribes with card names as keyterms', () =>
         assert.equal(st.speak, 'deepgram (API key)');
         assert.equal((await voice.speak('Hello')).toString(), 'DGMP3');
         assert.match(calls.find((c) => c.url.includes('/v1/speak')).url, /model=aura-2/);
+        await voice.speak('A 2/2 with {T}.', {role:'coach'});
+        assert.equal(JSON.parse(calls.at(-1).opts.body).text, 'A two two with tap.');
       },
     ),
   ),

@@ -13,27 +13,10 @@ import fs from 'node:fs';
 import { dataPath } from './store.js';
 import { discover } from './gateway.js';
 
-const NUM = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'];
-const COLOR = { W: 'white', U: 'blue', B: 'black', R: 'red', G: 'green', C: 'colorless', S: 'snow', X: 'X', P: 'Phyrexian' };
-const MTG_WORDS = ['mana', 'untap', 'commander', 'command zone', 'graveyard', 'exile', 'trample', 'flying', 'deathtouch', 'lifelink', 'scry', 'mulligan', 'planeswalker', 'counterspell'];
+import { speechText } from '../public/speech.js';
+export { speechText };
 
-// Make chat text sound right out loud: "{2}{G}" → "two green", drop card ids.
-export function speechText(text) {
-  return String(text)
-    .replace(/<\/?coach>/gi, ' ')
-    .replace(/\*\*(.+?)\*\*/g, '$1')
-    .replace(/\s*\((?:[ctp]\d+(?:,\s*)?)+\)/g, '')
-    .replace(/\b[ctp]\d+\b\s*/g, '')
-    .replace(/\{T\}/g, ' tap ')
-    .replace(/\{Q\}/g, ' untap ')
-    .replace(/\{(\d+)\}/g, (_, n) => ` ${NUM[Number(n)] || n} `)
-    .replace(/\{([WUBRGC])\/([WUBRGCP])\}/g, (_, a, b) => ` ${COLOR[a]} or ${COLOR[b]} `)
-    .replace(/\{([WUBRGCSXP])\}/g, (_, c) => ` ${COLOR[c]} `)
-    .replace(/[*_#`>|]/g, '')
-    .replace(/\s+([.,!?;:])/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
+const MTG_WORDS = ['mana', 'untap', 'commander', 'command zone', 'graveyard', 'exile', 'trample', 'flying', 'deathtouch', 'lifelink', 'scry', 'mulligan', 'planeswalker', 'counterspell'];
 
 // Card names worth priming the transcriber with, most useful first.
 export function keytermsFor(game, max = 70) {
@@ -224,11 +207,17 @@ export function makeVoice({ cacheDir, cache } = {}) {
     }
     if (!voice) throw new Error('No ElevenLabs voices in the account.');
     const model = process.env.ELEVENLABS_MODEL || 'eleven_flash_v2_5';
-    return cached(['el', voice, model, clean], async () => {
+    // Give dense coaching lines slightly more space. Keep custom models
+    // compatible and keep the generated audio distinct in the shared cache.
+    const settings = model === 'eleven_flash_v2_5' ? {
+      language_code: 'en',
+      ...(role === 'coach' ? { voice_settings: { speed: 0.95 } } : {}),
+    } : {};
+    return cached(['el', voice, model, JSON.stringify(settings), clean], async () => {
       const res = await call(eleven, `/v1/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
-        body: JSON.stringify({ text: clean, model_id: model }),
+        body: JSON.stringify({ text: clean, model_id: model, ...settings }),
       });
       return Buffer.from(await res.arrayBuffer());
     }, () => meter?.({ kind: 'speak', provider: 'elevenlabs', chars: clean.length }));
