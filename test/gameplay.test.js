@@ -465,3 +465,73 @@ test('one bounded retry leaves a missing cast explicit rather than claiming succ
   expect(result.entries.map(e=>e.text)).toEqual([expect.stringMatching(/haven’t recorded.*cast/)]);
   expect(ctx.game.s.human.battlefield).toHaveLength(0);
 });
+
+test.each(['Oh dear, no', "I'm done responding", 'Not to the casting', 'Wahhh nope', 'NO RESPONSE'])(
+  'one conversational decline is enough: %s',async words=>{
+    const ctx=match();
+    ctx.game.startTurn();
+    const spell=ctx.game.mk('Sol Ring');
+    ctx.game.s.agent.hand.push(spell);
+    await runTool({...ctx,interactive:true},'cast_spell',{card:spell.id,free:true});
+    reload(ctx);
+    const reply=await conversation(ctx,words,['resolve_top']);
+    expect(reply.actions[0].error).toBe(false);
+    expect(ctx.game.s.stack).toHaveLength(0);
+    expect(ctx.game.byId(spell.id).card.name).toBe('Sol Ring');
+  }
+);
+
+test.each(['No, wait, I cast Counterspell', 'Oh no, can I respond?', 'Not yet'])(
+  'an interruption keeps priority: %s',async words=>{
+    const ctx=match();
+    ctx.game.startTurn();
+    const spell=ctx.game.mk('Sol Ring');
+    ctx.game.s.agent.hand.push(spell);
+    await runTool({...ctx,interactive:true},'cast_spell',{card:spell.id,free:true});
+    const reply=await conversation(ctx,words,['resolve_top']);
+    expect(reply.actions[0].error).toBe(true);
+    expect(ctx.game.s.stack.at(-1).waiting).toBe(true);
+  }
+);
+
+test.each(["I'll attack with Dwalin","I'm moving to combat. I'll attack with Dwalin","I'll swing at you with Dwalin"])(
+  'an unambiguous illegal attack gets a reason immediately: %s',async words=>{
+    const ctx=match();
+    ctx.game.startTurn();
+    ctx.game.endTurn();
+    const id=creature(ctx,'human','Dwalin, Weaponmaster',2,1);
+    ctx.game.byId(id).card.enteredTurn=ctx.game.s.turn;
+    const reply=await conversation(ctx,words);
+    expect(reply.entries[0].text).toMatch(/haste/);
+    expect(ctx.game.s.agent.life).toBe(40);
+    expect(ctx.game.byId(id).card.tapped).toBe(false);
+  }
+);
+
+test('a correct explanation of an illegal play survives the skipped-action check',async()=>{
+  const ctx=match();
+  ctx.game.startTurn();
+  ctx.game.endTurn();
+  const reason="He's summoning sick. Give him a turn.";
+  let calls=0;
+  const llm={create:async()=>{calls++;return {content:[{type:'text',text:reason}]};}};
+  const reply=await runAgent({...ctx,llm},ctx.game.s.playerName+': I attack with my commander');
+  expect(calls).toBe(1);
+  expect(reply.entries[0].text).toBe(reason);
+});
+
+test('a failed block cannot silently become no blocks and lethal damage',async()=>{
+  const ctx=match();
+  ctx.game.startTurn();
+  const attacker=creature(ctx,'agent','Threat',9,9,'Menace');
+  const blocker=creature(ctx,'human','Guard',1,1);
+  ctx.game.s.human.life=5;
+  await runTool({...ctx,interactive:true},'attack',{attackers:[attacker]});
+  const result=await conversation(ctx,"I'll block Threat",['declare_blocks',{blocks:[{attacker,blocker}]}],
+    ['declare_blocks',{blocks:[]}],['resolve_combat'],['end_game',{winner:'you'}]);
+  expect(result.actions.every(a=>a.error)).toBe(true);
+  expect(ctx.game.s.over).toBe(false);
+  expect(ctx.game.s.human.life).toBe(5);
+  await conversation(ctx,'Hit me',['declare_blocks',{blocks:[]}],['resolve_combat']);
+  expect(ctx.game.s.human.life).toBe(-4);
+});

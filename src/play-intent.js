@@ -19,3 +19,21 @@ export function missingPlays(plays, actions, state) {
     (a.tool !== 'attach' || a.input.side === 'player') &&
     (a.tool !== 'combat_damage' || ['you','agent'].includes(a.input.to))));
 }
+
+// Resolve abbreviated names against the shared deck only. Never use a
+// private hand or guess between two cards sharing the same first name.
+export function typedSequence(message, game) {
+  const parts = message.split(/,\s*/);
+  if (parts.length < 2 || parts.some(part => !part.trim())) return [];
+  const key = name => name.normalize('NFD').replace(/\p{M}/gu,'').trim().toLowerCase();
+  const deck = [...new Set((game.s.humanDeckList || []).map(line => line.replace(/^\d+\s+/,'')))];
+  const names = [];
+  for (const part of parts) {
+    const word = key(part.replace(/^and then\s+/i,''));
+    const matches = deck.filter(name => key(name) === word || key(name).startsWith(word+','));
+    if (matches.length !== 1) return [];
+    names.push(matches[0]);
+  }
+  if (names.slice(1).some(name => game.isLand({name}))) return [];
+  return names;
+}

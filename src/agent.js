@@ -3,7 +3,7 @@
 // replies in plain text.
 import { publicPermanents, reference } from './rule-topics.js';
 import { TOOLS, runTool } from './tools.js';
-import { expectedPlays, missingPlays } from './play-intent.js';
+import { expectedPlays, missingPlays, typedSequence } from './play-intent.js';
 import { systemBlocks } from './prompts.js';
 
 const MAX_STEPS = 18;
@@ -131,8 +131,9 @@ function recordLandPlay(game, text) {
   // Preserve commas in card names and reject lists of opening-hand cards.
   // A land followed by a named attacker, or a cast-and-equip sequence.
   const sequence = sentence.match(/^([^,]+?)(?:\s+and\s+[^,]+?\s+(?:attacks|swings)\b|,\s*[^,]+,\s*equip(?:ped)?\b)/i);
-  const [clause] = sequence ? [sequence[1]] : sentence.split(/(?:,\s*|\s+)(?:(?:and |then )?(?:your turn|(?:i )?(?:pass|cast|tap|equip|attack|move|swing))|then)\b/i);
-  const announcement = clause.trim().replace(/^(?:(?:i(?:['’]ll| will)? )?(?:play|drop)|i['’]m playing)\s+/i, '');
+  const [clause] = sequence ? [sequence[1]] : sentence.split(/(?:,\s*|\s+)(?:(?:and |then )?(?:your turn|(?:i )?(?:pass|cast|tap|equip|attack|move|swing))|(?:and )?then)\b/i);
+  const restated = /^i played\s+/i.test(clause);
+  const announcement = clause.trim().replace(/^i played\s+/i, 'I play ').replace(/\s+out$/i, '').replace(/^(?:(?:i(?:['’]ll| will)? )?(?:play|drop)|i['’]m playing)\s+/i, '');
   const play = announcement.match(/^(?:(?:an?|my)\s+)?(?:basic\s+)?(.+?)(?:\s+(untapped|tapped))?$/i);
   if (!play) return null;
   const raw = play[1].trim();
@@ -140,11 +141,18 @@ function recordLandPlay(game, text) {
   const name = card?.name || raw;
   if (name.toLowerCase() !== raw.toLowerCase() || !game.isLand({ name })) return null;
 
+  // A restatement after a missed pass must not take another card from hand.
+  const previous = s.lastLandPlay;
+  if (previous?.turn === s.turn && previous.name.toLowerCase() === name.toLowerCase() &&
+      s.human.battlefield.some(c => c.id === previous.id)) return previous;
+  // Past tense alone never creates a new land.
+  if (restated) return null;
   const explicit = Boolean(play[2]);
   const tapped = explicit ? play[2].toLowerCase() === 'tapped' : undefined;
   game.playerPermanent({ action: 'add', name, from: 'hand', tapped });
   const land = s.human.battlefield.at(-1);
-  return { id: land.id, name, explicit };
+  s.lastLandPlay = { turn:s.turn, id:land.id, name, explicit };
+  return s.lastLandPlay;
 }
 
 // Authorization comes from the player's own words, never the model's proposed actions.
@@ -163,7 +171,14 @@ function askingAboutPlay(message) {
 }
 
 function passesPriority(message) {
-  const reply = message.toLowerCase().replace(/[.! ,]+$/, '').replace(/^(?:alas|ok(?:ay)?|sure|yeah)[, ]+/, '');
+  const reply = message.toLowerCase().replace(/’/g, "'").replace(/[.! ,]+$/, '').replace(/^(?:alas|ok(?:ay)?|sure|yeah)[, ]+/, '');
+  // A conversational lead-in can precede a clear decline. Never strip a
+  // trailing action, e.g. "no, wait, I cast ...".
+  const words = reply.split(/[,!. ]+/);
+  const fillers = /^(?:oh|dear|wow|ugh+|ha+|wa+h+|well|ah+|sadly|unfortunately|alas|okay|ok|nah|oof|yikes)$/;
+  while (words.length > 1 && fillers.test(words[0])) words.shift();
+  if (/^(?:nah|nope|no|no responses?|nothing from me)$/.test(words.join(' '))) return true;
+  if (/^(?:not (?:to|on) (?:the )?(?:cast|casting|spell|that)|(?:i'm |i am |i'm all )?done responding|i (?:have no|don't have (?:a|any)) responses?)$/.test(reply)) return true;
   return /^(?:no(?:pe)?(?: responses?)?|nothing)(?: from me| here)?$/.test(reply)
     || /^(?:i )?pass(?: priority| to you)?$/.test(reply)
     || /^(?:resolve(?: it)?|(?:it|that) resolves|let (?:it|that) (?:resolve|through))$/.test(reply)
@@ -185,8 +200,20 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
     if (s.combat) s.combat.waiting = false;
     if (pending && passes) pending.waiting = false;
   }
-  const land = readOnly || s.stack?.length || s.combat?.waiting ? null : recordLandPlay(game, userText);
+  const sequence = !readOnly && s.active === 'human' ? typedSequence(question,game) : [];
+  const sequenceLand = sequence.length && game.isLand({name:sequence[0]});
+  const land = readOnly || s.stack?.length || s.combat?.waiting ? null : recordLandPlay(game, sequenceLand ? prefix+sequence[0] : userText);
+  // Only advance automatically for an unambiguous basic-land-and-pass.
+  // A land with triggers or additional plays still needs the normal turn loop.
+  const simpleBoard = land && !s.human.battlefield.concat(s.agent.battlefield).some(c =>
+    /\blandfall\b|whenever .*land .*enters|at the beginning of .*end step/i.test(c.tokenText || game.cards?.oracle(c.name) || ''));
+  const landPass = simpleBoard && !s.combat && /^(?:i play(?:ed)? (?:an? )?)?(?:mountain|forest|plains|island|swamp|wastes)\s*(?:,\s*| and )(?:i )?(?:pass(?: to you)?|your turn)[.!]*$/i.test(question);
+  const started = landPass ? game.startTurn() : null;
   const attackDeclared = declaresAttack(question);
+  const namedAttack = attackDeclared && question.match(/(?:attack|swing)\s+(?:at you\s+)?with\s+([^,.!]+)[.!]*$/i);
+  const attacker = namedAttack && s.human.battlefield.filter(c =>
+    game.isCreature(c) && c.name.toLowerCase().startsWith(namedAttack[1].trim().toLowerCase()));
+  const sick = attacker?.length === 1 && game.isSick(attacker[0]) ? attacker[0] : null;
   const against = question.match(/\b(?:against|targeting)\s+([^,.!?]+?)(?:[.!]|$)/i)?.[1]?.trim();
   const candidates = against ? s.agent.battlefield.filter(c =>
     c.name.toLowerCase().startsWith(against.toLowerCase())) : [];
@@ -200,9 +227,14 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
   const plays = expectedPlays(question, {attackDeclared, wantsEquip, readOnly, active:s.active});
   let equipPending = plays.some(play => play.label === 'equip');
   let rechecked = false;
+  let invalidBlocks = false;
   const ref = await reference(rules, game, question);
   let checkedEntry = false;
-  const guidance = readOnly ? '\nAnswer the question only. The game is paused. Do not pass priority or advance the turn.' : '';
+  const respondingToPass = responseTo && passes && !readOnly;
+  const guidance = started ? '\nThe player passed and your turn ALREADY started. '+started+' Play your turn now. Do not start again.'
+    : respondingToPass ? '\nThe player passed on your pending spell. Resolve it now with resolve_top. Do not ask again.'
+    : readOnly ? '\nAnswer the question only. The game is paused. Do not pass priority or advance the turn.' : '';
+  const shorthand = sequence.length ? '\nThe player named these cards in order: '+sequence.join(' → ')+'. Process each legal play once. Stop at any unpaid cost.' : '';
   const recorded = land
     ? `\nAlready recorded this play: ${land.name} (${land.id}) from hand. Do not add it again. Check entry conditions and use player_permanent update if needed.`
     : '';
@@ -210,7 +242,7 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
     role: 'user',
     content: [
       { type: 'text', text: userText },
-      { type: 'text', text: `<game_state>\n${game.agentSnapshot()}${recorded}${guidance}${ref}\n</game_state>` },
+      { type: 'text', text: `<game_state>\n${game.agentSnapshot()}${recorded}${shorthand}${guidance}${ref}\n</game_state>` },
     ],
   });
 
@@ -269,6 +301,25 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
     console.log(`[agent] step ${step + 1}: ${secs}s${uses.length ? ` → ${uses.map((u) => u.name).join(', ')}` : ' → reply'}${resp.usage ? ` (in ${resp.usage.input_tokens}, cached ${resp.usage.cache_read_input_tokens || 0}, out ${resp.usage.output_tokens})` : ''}`);
     if (!uses.length) {
       const missing = missingPlays(plays, actions, s);
+      if (respondingToPass && s.stack?.at(-1)?.card.id === responseTo && !rechecked && step < MAX_STEPS - 2) {
+        rechecked = true;
+        s.messages.push({role:'user',content:[{type:'text',text:'The player already passed. Resolve the pending spell with resolve_top and continue. Do not request confirmation.'}]});
+        continue;
+      }
+      const declined = /(?:can[’']t|cannot|unable to|isn[’']t able|summoning sick|doesn[’']t have haste|too little mana|short (?:on|of)|not enough mana)/i.test(opponent);
+      if (sick && missing.some(p => p.label === 'attack') && !declined && game.isSick(sick)) {
+        const text = sick.name.split(',')[0]+' just came down this turn. Without haste, that attack has to wait until your next turn.';
+        s.messages[s.messages.length-1] = {role:'assistant',content:[{type:'text',text}]};
+        entries.push({role:'opponent',text,ts:Date.now()});
+        s.transcript.push(...entries);
+        await onStep?.();
+        break;
+      }
+      if (declined && missing.length) {
+        publish();
+        await onStep?.();
+        break;
+      }
       const clarification = opponent.includes('?') && !/anything else|your turn|passing|what.s next/i.test(opponent);
       if (missing.length && !clarification && !actions.some(a => a.error)) {
         const labels = missing.map(p => p.label).join(', ');
@@ -279,7 +330,9 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
             '. Complete only the missing legal actions in order. Never repeat a completed action. If blocked, ask one short question.'}]});
           continue;
         }
-        const text = 'I haven’t recorded this part yet ('+labels+'). Can you clarify that play?';
+        const text = missing.some(p => p.label === 'attack')
+          ? 'I missed the attack. The board hasn’t changed for combat. Who’s swinging?'
+          : 'I haven’t recorded the '+labels+' yet. Can we check that play?';
         // Keep future conversation history aligned with the visible fallback.
         s.messages[s.messages.length-1] = {role:'assistant',content:[{type:'text',text}]};
         entries.push({role:'opponent',text,ts:Date.now()});
@@ -312,6 +365,10 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
       let isError = false;
       try {
         const input = u.input || {};
+        if (invalidBlocks && ['resolve_combat','combat_damage','change_life','commander_damage','end_game','end_my_turn'].includes(u.name))
+          throw new Error('The declared block was illegal. Explain why and wait for a legal choice before damage.');
+        if (invalidBlocks && u.name === 'declare_blocks' && !input.blocks?.length)
+          throw new Error('Do not treat an illegal block as a decision to take damage.');
         if (rechecked && ['player_cast','player_attack','attach'].includes(u.name) &&
             actions.some(a => !a.error && a.tool === u.name &&
               (u.name === 'player_attack' || (a.input.card === input.card && a.input.to === input.to))))
@@ -323,14 +380,16 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
             throw new Error('Complete the declared player actions before changing turns.');
           const combat = ['player_attack','declare_blocks','resolve_combat','combat_damage'].includes(u.name);
           const ongoing = s.combat?.from === 'human' && !s.combat.resolved;
+          if (sick && u.name === 'combat_damage' && input.hits?.some(h => game.indexOf([sick], h.source) >= 0) && game.isSick(sick))
+            throw new Error(sick.name+' has summoning sickness and cannot attack this turn.');
           if (combat && !attackDeclared && (u.name === 'player_attack' || !ongoing))
             throw new Error('No attack declared. Stay in the current phase and wait for the player.');
           if (equipPending && (combat || ['start_my_turn','commander_damage','change_life'].includes(u.name)))
             throw new Error('Finish the requested equip first. Retry with legal mana or explain the issue and wait.');
         }
-        // Some models still echo the announced play. Scope deduplication to
-        // this message only, never to all copies of a land on the table.
-        if (u.name === 'player_permanent' && input.action === 'add' && /^treasure(?: token)?$/i.test(input.name)
+        // Match the particular announcement so older copies stay independent.
+        if (started && u.name === 'start_my_turn') out = 'Already started. '+started;
+        else if (u.name === 'player_permanent' && input.action === 'add' && /^treasure(?: token)?$/i.test(input.name)
             && s.combat?.beatstickTreasure && /^(?:treasure created|created (?:a )?treasure)\b/i.test(question))
           out = 'The Beatstick Treasure was already recorded. Continue with the rest of the message.';
         else if (land && u.name === 'player_permanent' && input.action === 'add' &&
@@ -355,9 +414,11 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
             (['player_cast','player_pay'].includes(u.name) || resolvingResponse);
           out = String(await runTool({ game, cards, rules, profile, interactive:true, handlingResponse }, u.name, args));
           if (u.name === 'resolve_top' && top?.side === 'human') resolvingResponse = true;
+          if (u.name === 'declare_blocks') invalidBlocks = false;
           if (playerEquip) equipPending = false;
         }
       } catch (e) {
+        if (u.name === 'declare_blocks' && s.combat?.from === 'agent' && !s.combat.blocks) invalidBlocks = true;
         out = `Error: ${e.message}`;
         isError = true;
       }

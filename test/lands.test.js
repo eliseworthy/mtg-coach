@@ -95,3 +95,35 @@ test('opponent goes first, then the player says plains and pass to you', async (
   expect(game.publicView().human.battlefield[0].isLand).toBe(true);
   expect(game.s.human.handCount).toBe(before - 1);
 });
+
+test('Mountain, pass hands over the turn before the reply, without a duplicate draw',async()=>{
+  const { game, play, llm } = setup('agent');
+  game.startTurn();
+  game.endTurn();
+  const turn=game.s.turn;
+  const before=game.s.agent.hand.length;
+  llm.create.mockResolvedValueOnce({content:[{type:'tool_use',id:'start',name:'start_my_turn',input:{}}]});
+  await play('Mountain, pass');
+  expect(llm.create.mock.calls[0][0].messages.at(-1).content.at(-1).text).toContain('your turn ALREADY started');
+  expect(game.s.turn).toBe(turn+1);
+  expect(game.s.agent.hand).toHaveLength(before+1);
+  expect(game.s.human.battlefield).toHaveLength(1);
+});
+
+test('restating the same basic in one turn does not charge the hand twice',async()=>{
+  const {game,play,llm}=setup();
+  await play('Mountain');
+  llm.create.mockResolvedValueOnce({content:[{type:'tool_use',id:'again',name:'player_permanent',input:{action:'add',name:'Mountain'}}]});
+  await play('I played a mountain and pass to you');
+  expect(game.s.human.battlefield).toHaveLength(1);
+  expect(game.s.human.handCount).toBe(6);
+});
+
+test('short typed plays carry the full names from the shared deck in order',async()=>{
+  const {game,play,llm}=setup();
+  game.s.humanDeckList=['12 Plains','Dáin, King Under the Mountain','Fíli, the Pathfinder'];
+  await play('plains, dain, fili');
+  expect(game.s.human.battlefield).toHaveLength(1);
+  expect(llm.create.mock.calls[0][0].messages.at(-1).content.at(-1).text)
+    .toContain('Plains → Dáin, King Under the Mountain → Fíli, the Pathfinder');
+});
