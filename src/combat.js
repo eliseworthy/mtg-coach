@@ -8,6 +8,9 @@ export function declareBlocks(g, pairs) {
   const c = g.s.combat;
   if (!c || c.blocks || c.started) throw new Error('No open attack for blockers.');
   const cards = participants(g, c);
+  const defendingNonbasic = g.s[c.to].battlefield.some(card => g.isLand(card) &&
+    !/^(?:plains|island|swamp|mountain|forest|wastes)$/i.test(card.name) &&
+    !/\bbasic\b/i.test(g.cards?.typeLine(card.name) || ''));
   const used = new Set();
   const blocks = {};
   for (const {attacker, blocker} of pairs) {
@@ -15,7 +18,8 @@ export function declareBlocks(g, pairs) {
     if (!a || !c.attackers.includes(attacker) || !b || !g.s[c.to].battlefield.includes(b)
         || b.tapped || used.has(blocker)) throw new Error('Invalid combat blocker.');
     const oracle = card => card.tokenText || g.cards?.oracle(card.name) || '';
-    if ((g.hasKeyword(a,'flying') && !g.hasKeyword(b,'flying') && !g.hasKeyword(b,'reach'))
+    if ((defendingNonbasic && g.hasKeyword(a,'nonbasic landwalk'))
+        || (g.hasKeyword(a,'flying') && !g.hasKeyword(b,'flying') && !g.hasKeyword(b,'reach'))
         || /can.t be blocked\./i.test(oracle(a)) || /can.t (?:attack or )?block\./i.test(oracle(b))
         || g.attachmentBonus(b).cantBlock || protectedFrom(g,a,b))
       throw new Error('Illegal combat block.');

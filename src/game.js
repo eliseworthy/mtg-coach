@@ -215,6 +215,14 @@ export class Game {
     this.log(side === 'human' ? 'player' : 'agent', message);
   }
 
+  resolveDwalin(side, card) {
+    if (card.name !== 'Dwalin, Weaponmaster') return;
+    const equipment = this.s[side].battlefield.filter(c => this.attachKind(c) === 'equipment');
+    if (!equipment.length) return;
+    const changes = this.addCounters(equipment.map(c => c.id), 'hone', 1, side);
+    this.automaticEffect(side, 'Dwalin honed each Equipment. ' + changes);
+  }
+
   resolveGiada(side, card, existing) {
     if (!this.isCreature(card) || !this.hasSubtype(card, 'Angel')) return;
     const copies = existing.filter(c => c.name === 'Giada, Font of Hope').length;
@@ -280,6 +288,7 @@ export class Game {
     const arr = this.s[side][zone];
     if (zone === 'library' && position === 'top') arr.unshift(c);
     else arr.push(c);
+    if (zone === 'battlefield' && entering) this.resolveDwalin(side, c);
     if (zone === 'battlefield') this.hasStory(side);
     return zone === 'command' && card.commander ? `${c.name} went to the command zone.` : '';
   }
@@ -609,6 +618,7 @@ export class Game {
     this.s.combat = state;
     for (const c of this.s[from].battlefield)
       if (seen.has(c.id) && !this.hasKeyword(c, 'vigilance')) c.tapped = true;
+    for (const id of seen) this.resolveDwalin(from, this.byId(id).card);
     if (from === 'human') return this.log('player','attacked with '+names.join(', '))+ ' Declare your blockers.';
     return this.log(from, `attacked ${target} with ${names.join(', ')}`) + ' Now ask the player how they block, and wait for the answer before assigning damage.';
   }
@@ -873,7 +883,10 @@ export class Game {
     if (kind === 'equipment' && !free) {
       const theirTurn = mine ? this.s.active === 'agent' : this.s.active === 'human';
       if (!theirTurn) throw new Error(`Equip only as a sorcery, on ${mine ? 'your' : `${this.s.playerName}'s`} own turn. If an effect attached it, pass free: true.`);
-      const cost = this.equipCost(att);
+      const printed = this.equipCost(att);
+      const cost = host.card.name === 'Dwarven Mauler'
+        ? printed?.replace(/^\{(\d+)\}/, (_, n) => '{' + Math.max(0, Number(n) - 2) + '}')
+        : printed;
       if (cost && !/^\{0\}$/.test(cost)) {
         if (mine) {
           if (!tap?.length) throw new Error(`Equip ${att.name} costs ${cost}: list the sources you tap in "tap".`);
@@ -1171,6 +1184,7 @@ export class Game {
     // Persist completed hits for this turn so a retry after reload is harmless.
     const previous = this.s.damageLedger;
     const recorded = new Map(previous?.turn === this.s.turn ? previous.hits : []);
+    const treasureOwners = [];
     let elves = 0;
     const repeated = [];
     const side = this.side(to);
@@ -1209,6 +1223,9 @@ export class Game {
         continue;
       }
       recorded.set(key, n);
+      if (card) for (const equipment of this.attachmentsOf(card)) {
+        if (equipment.name === 'Beamtown Beatstick') treasureOwners.push(this.byId(equipment.id).side);
+      }
       if (name === 'Lathril, Blade of the Elves') elves += n;
       // Infect damage to a player is poison counters, not life; toxic adds poison too.
       const infect = this.hasInfect(card, name);
@@ -1228,6 +1245,11 @@ export class Game {
     if (repeated.length) out.push('Skipped already recorded damage for ' + repeated.join(', '));
     if (!total && !poisonTotal && !fromCommanders.length) return out[0] || 'No combat damage was dealt.';
     this.s.damageLedger = {turn: this.s.turn, hits: [...recorded]};
+    for (const owner of treasureOwners) {
+      const made = this.createTokens({name:'Treasure', text:'Artifact — Treasure'}, owner);
+      if (owner === 'human' && this.s.combat) this.s.combat.beatstickTreasure = true;
+      this.effectReports?.push('Beamtown Beatstick: ' + made);
+    }
     if (elves) this.abilityTokens(from, 'Lathril', 'Elf Warrior', 'green', elves);
     if (gained) out.push(this.changeLife(from, gained, 'lifelink'));
     if (total) out.push(this.changeLife(to, -total, `combat damage: ${parts.join(', ')}`).replace(/\.$/, ''));
@@ -1735,7 +1757,7 @@ export class Game {
   }
 
   pendingSummary() {
-    const spells = (this.s.stack || []).map(({card,target,side}) => ({id:card.id,name:card.name,target,side}));
+    const spells = (this.s.stack || []).map(({card,target,side,entryChoice}) => ({id:card.id,name:card.name,target,side,entryChoice}));
     return 'Pending spells (last resolves first): '+JSON.stringify(spells)+' Combat: '+JSON.stringify(this.s.combat || null);
   }
 

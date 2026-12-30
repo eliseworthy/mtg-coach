@@ -181,7 +181,7 @@ export const TOOLS = [
     attach_to: str('For an Aura: the permanent it enchants (id or name).'),
     cost: str('Only if they pay something other than the printed cost (a reduction, an alternative cost, kicker), e.g. "{1}{U}". Commander tax is added for you.'),
     free: bool('They cast it without paying its mana cost (cascade, free spells).'),
-    pending: bool('Hold on stack for responses.'),
+    pending: bool('Set false for a routine player cast on an empty stack when you pass priority and the player is not holding priority. It resolves immediately. Otherwise leave pending.'),
     permission: bool('Only when an effect explicitly allows casting at this time.'),
     targets: str('What it targets, in plain words.'),
     resolves_to: zone('Where it ends up, if not the default. Use "countered" if it was countered.', ['countered']),
@@ -277,7 +277,7 @@ async function applyTool(ctx, name, input) {
     if (name === 'end_game' && (input.winner === 'you'?'agent':input.winner) === state.winner) return 'Already recorded.';
     throw new Error('Game already over.');
   }
-  if ((state?.combat?.waiting || state?.stack?.at(-1)?.waiting) && !['lookup_card','lookup_rule','save_coaching_note','end_game'].includes(name))
+  if ((state?.combat?.waiting || (state?.stack?.at(-1)?.waiting && !ctx.handlingResponse)) && !['lookup_card','lookup_rule','save_coaching_note','end_game'].includes(name))
     throw new Error('Wait for player priority after attack or spell.');
   if (state?.stack?.length && ['attack','player_attack','declare_blocks','resolve_combat','combat_damage','end_my_turn','start_my_turn','play_land'].includes(name))
     throw new Error('Resolve pending spells first.');

@@ -3,6 +3,7 @@
 // replies in plain text.
 import { publicPermanents, reference } from './rule-topics.js';
 import { TOOLS, runTool } from './tools.js';
+import { expectedPlays, missingPlays } from './play-intent.js';
 import { systemBlocks } from './prompts.js';
 
 const MAX_STEPS = 18;
@@ -128,7 +129,9 @@ function recordLandPlay(game, text) {
   const [sentence] = message.split(/[.!\n]/);
   if (sentence.includes('?')) return null;
   // Preserve commas in card names and reject lists of opening-hand cards.
-  const [clause] = sentence.split(/(?:,\s*|\s+)(?:(?:and |then )?(?:your turn|(?:i )?(?:pass|cast|tap|equip|attack|move|swing))|then)\b/i);
+  // A land followed by a named attacker, or a cast-and-equip sequence.
+  const sequence = sentence.match(/^([^,]+?)(?:\s+and\s+[^,]+?\s+(?:attacks|swings)\b|,\s*[^,]+,\s*equip(?:ped)?\b)/i);
+  const [clause] = sequence ? [sequence[1]] : sentence.split(/(?:,\s*|\s+)(?:(?:and |then )?(?:your turn|(?:i )?(?:pass|cast|tap|equip|attack|move|swing))|then)\b/i);
   const announcement = clause.trim().replace(/^(?:(?:i(?:['’]ll| will)? )?(?:play|drop)|i['’]m playing)\s+/i, '');
   const play = announcement.match(/^(?:(?:an?|my)\s+)?(?:basic\s+)?(.+?)(?:\s+(untapped|tapped))?$/i);
   if (!play) return null;
@@ -144,19 +147,62 @@ function recordLandPlay(game, text) {
   return { id: land.id, name, explicit };
 }
 
+// Authorization comes from the player's own words, never the model's proposed actions.
+function declaresAttack(message) {
+  return message.split(/[.!\n]/).some(part =>
+    /\b(?:attack|attacks|attacking|swing|swings|swinging|send in)\b/i.test(part) &&
+    !/\?|\b(?:if|would|could|should|can|before|after|why|when|without|no|not|never|don['’]t|didn['’]t)\b/i.test(part));
+}
+
+// A rules question is not a pass, even without punctuation in dictation.
+// Keep explicit requests ("can you add ...") and multi-action plays actionable.
+function askingAboutPlay(message) {
+  if (/\bcan you (?:add|record|fix|move|update|put|equip|remove)\b/i.test(message)) return false;
+  if (/^(?:i (?:play|cast|equip|attack|swing)\b|i['’]ll (?:play|cast|attack|swing)\b)[^?]*[.!]\s+/i.test(message)) return false;
+  return /\?|^(?:wait\b|why |what |when |where |how |is |does |did |would |should |could |can |if )|\bbut (?:can|is|does|would|could) /i.test(message);
+}
+
+function passesPriority(message) {
+  const reply = message.toLowerCase().replace(/[.! ,]+$/, '').replace(/^(?:alas|ok(?:ay)?|sure|yeah)[, ]+/, '');
+  return /^(?:no(?:pe)?(?: responses?)?|nothing)(?: from me| here)?$/.test(reply)
+    || /^(?:i )?pass(?: priority| to you)?$/.test(reply)
+    || /^(?:resolve(?: it)?|(?:it|that) resolves|let (?:it|that) (?:resolve|through))$/.test(reply)
+    || /^(?:continue|resolves|go ahead|ok(?:ay)?|sure|yep|yes|all good|go|sounds good)$/.test(reply);
+}
+
 // onStep is called after every model call + tool round, so the server can
 // save progress and the UI can show plays as they happen.
 export async function runAgent({ game, cards, rules, profile, llm, onStep }, userText) {
   const s = game.s;
-  if (!s.over && userText.trim()) {
-    if (s.combat) s.combat.waiting = false;
-    if (s.stack?.length) s.stack.at(-1).waiting = false;
-  }
-  const land = s.stack?.length || s.combat?.waiting ? null : recordLandPlay(game, userText);
   const prefix = s.playerName + ': ';
-  const question = userText.startsWith(prefix) ? userText.slice(prefix.length).split('\n\n')[0] : '';
+  const question = userText.startsWith(prefix) ? userText.slice(prefix.length).split('\n\n')[0].trim() : '';
+  const readOnly = askingAboutPlay(question);
+  const pending = s.stack?.at(-1);
+  const responseTo = pending?.waiting ? pending.card.id : null;
+  let resolvingResponse = false;
+  const passes = passesPriority(question);
+  if (!s.over && question && !readOnly) {
+    if (s.combat) s.combat.waiting = false;
+    if (pending && passes) pending.waiting = false;
+  }
+  const land = readOnly || s.stack?.length || s.combat?.waiting ? null : recordLandPlay(game, userText);
+  const attackDeclared = declaresAttack(question);
+  const against = question.match(/\b(?:against|targeting)\s+([^,.!?]+?)(?:[.!]|$)/i)?.[1]?.trim();
+  const candidates = against ? s.agent.battlefield.filter(c =>
+    c.name.toLowerCase().startsWith(against.toLowerCase())) : [];
+  const announcedTarget = candidates.length === 1 ? candidates[0].id : undefined;
+  const wantsEquip = /\bequip(?:ped|ping)?\b/i.test(question) && !/\balready equipped\b/i.test(question);
+  const paymentWords = question.toLowerCase().match(/\b(?:tap|tapping|using|use|spend|spending|with|from|leave open|save|sacrifice)\s+(.+)/i)?.[1];
+  const choseMana = /\bp\d+\b/i.test(question) || (paymentWords && (
+    /\b(?:lands?|treasures?|plains|islands?|swamps?|mountains?|forests?)\b/i.test(paymentWords) ||
+    s.human.battlefield.some(c => paymentWords.includes(c.name.toLowerCase()))
+  ));
+  const plays = expectedPlays(question, {attackDeclared, wantsEquip, readOnly, active:s.active});
+  let equipPending = plays.some(play => play.label === 'equip');
+  let rechecked = false;
   const ref = await reference(rules, game, question);
   let checkedEntry = false;
+  const guidance = readOnly ? '\nAnswer the question only. The game is paused. Do not pass priority or advance the turn.' : '';
   const recorded = land
     ? `\nAlready recorded this play: ${land.name} (${land.id}) from hand. Do not add it again. Check entry conditions and use player_permanent update if needed.`
     : '';
@@ -164,11 +210,11 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
     role: 'user',
     content: [
       { type: 'text', text: userText },
-      { type: 'text', text: `<game_state>\n${game.agentSnapshot()}${recorded}${ref}\n</game_state>` },
+      { type: 'text', text: `<game_state>\n${game.agentSnapshot()}${recorded}${guidance}${ref}\n</game_state>` },
     ],
   });
 
-  const spoken = [];
+  const entries = [];
   const actions = [];
   // The instructions stay fixed for the whole turn. (Saving a coaching note
   // or ending the game updates the memory section, and the model's thinking
@@ -182,7 +228,7 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
       max_tokens: MAX_TOKENS,
       output_config: { effort: EFFORT() },
       system,
-      tools: TOOLS,
+      tools: readOnly ? TOOLS.filter(t => ['lookup_card','lookup_rule'].includes(t.name)) : TOOLS,
       messages: prepareMessages(s.messages, { dropAllThinking }),
     };
     if (step === MAX_STEPS - 1) body.tool_choice = { type: 'none' };
@@ -206,16 +252,55 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
     s.messages.push({ role: 'assistant', content: content.length ? content : [{ type: 'text', text: '…' }] });
     if (resp.stop_reason === 'max_tokens') console.log(`[agent] ⚠ hit max_tokens (${MAX_TOKENS}) — raise MAX_TOKENS in .env if this repeats`);
 
-    // Show what it said right away rather than at the end of the whole turn.
-    const said = content.filter((b) => b.type === 'text' && b.text.trim()).map((b) => b.text.trim()).join('\n\n');
-    if (said) {
-      spoken.push(said);
-      s.transcript.push(...splitVoices(said).map((e) => ({ ...e, ts: Date.now() })));
-    }
+    // Tool-round narration is provisional. Only show the finished reply,
+    // grouping the opponent's lines around any separate coaching asides.
+    const said = content.filter(b => b.type === 'text').map(b => b.text.trim()).join('\n\n');
+    const voices = splitVoices(said);
+    const opponent = voices.filter(v => v.role === 'opponent').map(v => v.text).join(' ');
+    const publish = () => {
+      for (const role of ['opponent', 'coach']) {
+        const text = role === 'opponent' ? opponent : voices.filter(v => v.role === role).map(v => v.text).join('\n\n');
+        if (text) entries.push({role, text, ts: Date.now()});
+      }
+      s.transcript.push(...entries);
+    };
 
     const uses = content.filter((b) => b.type === 'tool_use');
     console.log(`[agent] step ${step + 1}: ${secs}s${uses.length ? ` → ${uses.map((u) => u.name).join(', ')}` : ' → reply'}${resp.usage ? ` (in ${resp.usage.input_tokens}, cached ${resp.usage.cache_read_input_tokens || 0}, out ${resp.usage.output_tokens})` : ''}`);
     if (!uses.length) {
+      const missing = missingPlays(plays, actions, s);
+      const clarification = opponent.includes('?') && !/anything else|your turn|passing|what.s next/i.test(opponent);
+      if (missing.length && !clarification && !actions.some(a => a.error)) {
+        const labels = missing.map(p => p.label).join(', ');
+        if (!rechecked && step < MAX_STEPS - 2) {
+          rechecked = true;
+          s.messages.push({role:'user',content:[{type:'text',text:
+            'Engine check: the draft was not shown. Missing player actions: '+labels+
+            '. Complete only the missing legal actions in order. Never repeat a completed action. If blocked, ask one short question.'}]});
+          continue;
+        }
+        const text = 'I haven’t recorded this part yet ('+labels+'). Can you clarify that play?';
+        // Keep future conversation history aligned with the visible fallback.
+        s.messages[s.messages.length-1] = {role:'assistant',content:[{type:'text',text}]};
+        entries.push({role:'opponent',text,ts:Date.now()});
+        s.transcript.push(...entries);
+        await onStep?.();
+        break;
+      }
+      publish();
+      await onStep?.();
+      break;
+    }
+
+    // A proposed attachment accompanied by a choice isn't consent. Close
+    // the tool round without changing the board, then await a real reply.
+    if (uses.some(u => u.name === 'attach' && u.input?.side === 'player') &&
+        /(?:is that (?:ok(?:ay)?|right)|do you want|would you|should I|which|instead| or )[^?]*\?/i.test(opponent)) {
+      s.messages.push({role:'user', content:uses.map(u => ({
+        type:'tool_result', tool_use_id:u.id, is_error:true,
+        content:'Paused for the player’s choice. No actions in this batch ran.',
+      }))});
+      publish();
       await onStep?.();
       break;
     }
@@ -227,16 +312,50 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
       let isError = false;
       try {
         const input = u.input || {};
+        if (rechecked && ['player_cast','player_attack','attach'].includes(u.name) &&
+            actions.some(a => !a.error && a.tool === u.name &&
+              (u.name === 'player_attack' || (a.input.card === input.card && a.input.to === input.to))))
+          throw new Error('Already completed this action. Continue only the missing play.');
+        if (readOnly && !['lookup_card','lookup_rule'].includes(u.name))
+          throw new Error('Answer the question without changing the game. Wait for the player.');
+        if (s.active === 'human') {
+          if (u.name === 'start_my_turn' && missingPlays(plays, actions, s).length)
+            throw new Error('Complete the declared player actions before changing turns.');
+          const combat = ['player_attack','declare_blocks','resolve_combat','combat_damage'].includes(u.name);
+          const ongoing = s.combat?.from === 'human' && !s.combat.resolved;
+          if (combat && !attackDeclared && (u.name === 'player_attack' || !ongoing))
+            throw new Error('No attack declared. Stay in the current phase and wait for the player.');
+          if (equipPending && (combat || ['start_my_turn','commander_damage','change_life'].includes(u.name)))
+            throw new Error('Finish the requested equip first. Retry with legal mana or explain the issue and wait.');
+        }
         // Some models still echo the announced play. Scope deduplication to
         // this message only, never to all copies of a land on the table.
-        if (land && u.name === 'player_permanent' && input.action === 'add' &&
+        if (u.name === 'player_permanent' && input.action === 'add' && /^treasure(?: token)?$/i.test(input.name)
+            && s.combat?.beatstickTreasure && /^(?:treasure created|created (?:a )?treasure)\b/i.test(question))
+          out = 'The Beatstick Treasure was already recorded. Continue with the rest of the message.';
+        else if (land && u.name === 'player_permanent' && input.action === 'add' &&
             !input.token && (!input.from || input.from === 'hand') &&
             input.name?.trim().toLowerCase() === land.name.toLowerCase()) {
           const existing = s.human.battlefield.find(c => c.id === land.id);
           if (existing && !land.explicit && input.tapped === true) existing.tapped = true;
           out = `${land.name} (${land.id}) was already recorded from hand.`;
         } else {
-          out = String(await runTool({ game, cards, rules, profile, interactive:true }, u.name, input));
+          const playerEquip = u.name === 'attach' && input.side === 'player' && !input.free;
+          if (playerEquip) equipPending = true;
+          // Only the player can constrain payment. The model may have copied
+          // the same IDs it just spent on the spell before it resolved.
+          const playerPayment = playerEquip || u.name === 'player_cast' || u.name === 'player_pay' ||
+            (u.name === 'turn_face_up' && input.side === 'player');
+          const args = { ...input };
+          if (playerPayment && !choseMana) delete args.tap;
+          if (u.name === 'player_cast' && announcedTarget && !args.targets && !args.attach_to)
+            args.announcedTarget = announcedTarget;
+          const top = s.stack?.at(-1);
+          const handlingResponse = responseTo && top?.card.id === responseTo &&
+            (['player_cast','player_pay'].includes(u.name) || resolvingResponse);
+          out = String(await runTool({ game, cards, rules, profile, interactive:true, handlingResponse }, u.name, args));
+          if (u.name === 'resolve_top' && top?.side === 'human') resolvingResponse = true;
+          if (playerEquip) equipPending = false;
         }
       } catch (e) {
         out = `Error: ${e.message}`;
@@ -245,6 +364,14 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
       if (isError) console.log(`[agent]   ✗ ${u.name} ${JSON.stringify(u.input)} → ${out.slice(0, 200)}`);
       actions.push({ tool: u.name, input: u.input, result: out, error: isError });
       results.push({ type: 'tool_result', tool_use_id: u.id, content: out, ...(isError ? { is_error: true } : {}) });
+    }
+    if (uses.some(u => ['resolve_top','attach','player_attack','resolve_combat','player_cast'].includes(u.name))) {
+      const board = s.human.battlefield.filter(c => game.isCreature(c) || game.attachKind(c))
+        .map(c => game.cardLine(c, {withText:false}));
+      results.push({type:'text', text:[
+        'Updated after these actions. Continue only what the player requested.',
+        game.pendingSummary(), game.manaLine('human'), ...board,
+      ].join('\n')});
     }
     if (!checkedEntry && rules) {
       const entered = publicPermanents(game).filter(c => !before.has(c.id));
@@ -258,6 +385,5 @@ export async function runAgent({ game, cards, rules, profile, llm, onStep }, use
     await onStep?.();
   }
 
-  const entries = splitVoices(spoken.join('\n\n')).map((e) => ({ ...e, ts: Date.now() }));
   return { entries, actions };
 }

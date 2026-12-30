@@ -197,3 +197,271 @@ test.each([['Hexproof','human',false],['Hexproof','agent',true],['Shroud','agent
     }
   }
 );
+
+test.each([false,true])('Elise equips Boots before combat, then Dwalin hits for six (extra Mountain and Treasure: %s)',async(extra)=>{
+  const ctx=match();
+  const {game:g,cards}=ctx;
+  g.startTurn();
+  g.endTurn();
+  const name='Dwalin, Weaponmaster';
+  const id=creature(ctx,'human',name,2,1,'First strike');
+  g.byId(id).card.commander=true;
+  const gear=(name,oracle_text)=>{
+    cards.put({name,type_line:'Artifact — Equipment',oracle_text});
+    const card=g.mk(name,'p');
+    g.place('human','battlefield',card);
+    return card.id;
+  };
+  const stick=gear('Beamtown Beatstick','Equipped creature gets +1/+0 and has menace.\nEquip {2}');
+  const boots="Trailblazer's Boots";
+  cards.put({name:boots,type_line:'Artifact — Equipment',mana_cost:'{2}',oracle_text:'Equipped creature has nonbasic landwalk.\nEquip {2}'});
+  cards.offline=true;
+  g.attach(stick,id,{side:'player',free:true});
+  g.addCounters(stick,'hone',1);
+  g.playerPermanent({action:'add',name:'Plains',count:3});
+  if (extra) {
+    g.playerPermanent({action:'add',name:'Mountain'});
+    g.createTokens({name:'Treasure'},'human');
+  }
+  const tap=g.s.human.battlefield.filter(c=>c.name==='Plains').slice(0,2).map(c=>c.id);
+  g.s.agent.life=34;
+  g.addCommanderDamage('agent',name,6);
+  const attach={card:boots,to:id,side:'player'};
+  const attack=['player_attack',{attackers:[id]}];
+  async function say(message,...batches){
+    const replies=batches.map(batch=>({content:batch.map(([name,input={}],i)=>({type:'tool_use',id:String(i),name,input}))}));
+    replies.push({content:[{type:'text',text:'Done.'}]});
+    return runAgent({...ctx,llm:{create:async()=>replies.shift()}},g.s.playerName+': '+message);
+  }
+  const result=await say("plains, trailblazer's boots, equip it to dwalin",
+    [['player_cast',{card:boots,tap}],['resolve_top'],['attach',{...attach,tap}],attack,
+      ['combat_damage',{to:'you',hits:[{source:id,amount:5}]}]]);
+  expect(result.actions.map(a=>a.error)).toEqual([false,false,false,true,true]);
+  const equipped=g.s.human.battlefield.find(c=>c.name===boots);
+  expect(equipped.attachedTo).toBe(id);
+  const lands=g.s.human.battlefield.filter(c=>g.isLand(c));
+  expect(lands.filter(c=>c.tapped)).toHaveLength(4);
+  expect(lands.filter(c=>!c.tapped)).toHaveLength(extra?1:0);
+  expect(g.s.human.battlefield.filter(c=>c.name==='Treasure')).toHaveLength(extra?1:0);
+  expect(g.s.agent.life).toBe(34);
+  expect(g.byId(id).card.tapped).toBe(false);
+  const combat=await say('Dwalin attacks',[attack,['declare_blocks',{blocks:[]}],['resolve_combat'],['resolve_combat']]);
+  expect(combat.actions.filter(a=>a.error)).toEqual([]);
+  expect(g.byId(stick).card.counters.hone).toBe(2);
+  expect(equipped.counters.hone).toBe(1);
+  expect(g.s.agent.life).toBe(28);
+  expect(g.s.agent.commanderDamageTaken[name]).toBe(12);
+  await say('Treasure created and pass to you',[
+    ['player_permanent',{action:'add',token:true,name:'Treasure'}],['start_my_turn']]);
+  expect(g.s.active).toBe('agent');
+  expect(g.s.human.battlefield.filter(c=>c.name==='Treasure')).toHaveLength(extra?2:1);
+});
+
+test('a failed equip stops even an announced attack and preserves the player’s mana choice',async()=>{
+  const ctx=match();
+  const {game:g,cards}=ctx;
+  g.startTurn();
+  g.endTurn();
+  const id=creature(ctx,'human','Sword bearer',2,2);
+  const name='Test sword';
+  cards.put({name,type_line:'Artifact — Equipment',oracle_text:'Equip {2}'});
+  g.playerPermanent({action:'add',name});
+  g.playerPermanent({action:'add',name:'Island',tapped:true});
+  g.playerPermanent({action:'add',name:'Plains',count:2});
+  const island=g.s.human.battlefield.find(c=>c.name==='Island');
+  const replies=[
+    {content:[
+      {type:'text',text:'The attack hit.'},
+      {type:'tool_use',id:'equip',name:'attach',input:{side:'player',card:name,to:id,tap:[island.id]}},
+      {type:'tool_use',id:'attack',name:'player_attack',input:{attackers:[id]}},
+    ]},
+    {content:[{type:'tool_use',id:'damage',name:'combat_damage',input:{to:'you',hits:[{source:id,amount:2}]}}]},
+    {content:[{type:'text',text:'That Island is tapped. Which lands should I use?'}]},
+  ];
+  const result=await runAgent({...ctx,llm:{create:async()=>replies.shift()}},g.s.playerName+': Equip using my Island and attack.');
+  expect(result.actions[0].result).toMatch(/already tapped/);
+  expect(result.actions.every(a=>a.error)).toBe(true);
+  expect(g.s.agent.life).toBe(40);
+  expect(g.s.human.battlefield.filter(c=>c.tapped).map(c=>c.name)).toEqual(['Island']);
+  expect(g.s.transcript.some(t=>t.text==='The attack hit.')).toBe(false);
+});
+
+test.each(['player_cast','player_pay','attach'])('%s uses Mountain and Treasure when the suggested Plains is tapped',async tool=>{
+  const ctx=match();
+  const {game:g,cards}=ctx;
+  g.startTurn();
+  g.endTurn();
+  cards.offline=true;
+  const card='Test gear';
+  cards.put({name:card,type_line:'Artifact — Equipment',mana_cost:'{2}',oracle_text:'Equip {2}'});
+  const to=creature(ctx,'human','Bearer',2,2);
+  if(tool==='attach') g.playerPermanent({action:'add',name:card});
+  g.playerPermanent({action:'add',name:'Plains',tapped:true});
+  const tap=[g.s.human.battlefield.at(-1).id];
+  g.playerPermanent({action:'add',name:'Mountain'});
+  g.createTokens({name:'Treasure'},'human');
+  const inputs={player_cast:{card,tap},player_pay:{cost:'{2}',tap},attach:{side:'player',card,to,tap}};
+  const replies=[
+    {content:[{type:'tool_use',name:tool,id:'pay',input:inputs[tool]}]},
+    {content:[{type:'text',text:'Paid.'}]},
+  ];
+  const result=await runAgent({...ctx,llm:{create:async()=>replies.shift()}},g.s.playerName+': I pay two.');
+  expect(result.actions[0].error).toBe(false);
+  expect(g.s.human.battlefield.find(c=>c.name==='Mountain').tapped).toBe(true);
+  expect(g.s.human.battlefield.some(c=>c.name==='Treasure')).toBe(false);
+});
+
+test('one opponent reply after tool rounds, with a separate coach note',async()=>{
+  const ctx=match();
+  const replies=[
+    {content:[{type:'text',text:'I’ll start.'},{type:'tool_use',id:'start',name:'start_my_turn',input:{}}]},
+    {content:[{type:'text',text:'I drew. <coach>Keep mana open.</coach> Ready?'}]},
+  ];
+  const seen=[];
+  const result=await runAgent({...ctx,llm:{create:async()=>replies.shift()},
+    onStep:()=>seen.push(ctx.game.s.transcript.length)},'Player: Pass.');
+  expect(seen).toEqual([0,2]);
+  expect(result.entries).toEqual(ctx.game.s.transcript);
+  expect(result.entries.map(e=>[e.role,e.text])).toEqual([
+    ['opponent','I drew. Ready?'],['coach','Keep mana open.'],
+  ]);
+});
+
+test('a target choice pauses the equip until the player answers',async()=>{
+  const ctx=match();
+  const g=ctx.game;
+  g.startTurn();
+  g.endTurn();
+  const id=creature(ctx,'human','Dwalin',2,1);
+  ctx.cards.put({name:'Boots',type_line:'Artifact — Equipment',oracle_text:'Equip {2}'});
+  g.playerPermanent({action:'add',name:'Boots'});
+  g.playerPermanent({action:'add',name:'Plains',count:2});
+  const attach={type:'tool_use',id:'boots',name:'attach',input:{card:'Boots',side:'player',to:id}};
+  const replies=[
+    {content:[{type:'text',text:'Is that okay, or do you want them on the Mauler instead?'},attach]},
+    {content:[{...attach,id:'confirmed'}]},
+    {content:[{type:'text',text:'Boots equipped.'}]},
+  ];
+  const llm={create:async()=>replies.shift()};
+  await runAgent({...ctx,llm},'Player: Where are the Boots?');
+  expect(g.attachmentsOf(g.byId(id).card)).toHaveLength(0);
+  expect(g.s.human.battlefield.every(c=>!c.tapped)).toBe(true);
+  expect(g.s.transcript).toHaveLength(1);
+  await runAgent({...ctx,llm},'Player: Dwalin.');
+  expect(g.attachmentsOf(g.byId(id).card)).toHaveLength(1);
+  expect(g.s.transcript).toHaveLength(2);
+});
+
+async function conversation(ctx,words,...calls) {
+  const replies=calls.map(([name,input={}],i)=>({content:[{type:'tool_use',id:'tool'+i,name,input}]}));
+  replies.push({content:[{type:'text',text:'Done.'}]});
+  return runAgent({...ctx,llm:{create:async()=>replies.shift()}},ctx.game.s.playerName+': '+words);
+}
+
+test('rules questions and an illegal response leave the original spell pending',async()=>{
+  const ctx=match();
+  ctx.cards.offline=true;
+  ctx.game.startTurn();
+  const spell=ctx.game.mk('Twins of Discord');
+  ctx.cards.put({name:spell.name,type_line:'Creature',power:'8',toughness:'6'});
+  ctx.cards.put({name:'Swords to Plowshares',type_line:'Instant',mana_cost:'{W}',oracle_text:'Exile target creature.'});
+  ctx.game.s.agent.hand.push(spell);
+  ctx.game.createTokens({name:'Treasure'},'human');
+  await runTool({...ctx,interactive:true},'cast_spell',{card:spell.id,free:true});
+  for(const words of ['I assume not but can gods willing protect against colorless','Is it a spell until combat?']){
+    const result=await conversation(ctx,words,['resolve_top'],['end_my_turn']);
+    expect(result.actions.every(a=>a.error)).toBe(true);
+    reload(ctx);
+    expect(ctx.game.s.stack.at(-1).waiting).toBe(true);
+  }
+  const attempted=await conversation(ctx,"I'll spend a treasure to cast Swords targeting Twins",
+    ['player_cast',{card:'Swords to Plowshares',targets:spell.id}],['resolve_top']);
+  expect(attempted.actions[0].result).toMatch(/target/);
+  expect(attempted.actions[1].error).toBe(true);
+  expect(ctx.game.s.human.battlefield[0].name).toBe('Treasure');
+  await conversation(ctx,'alas no',['resolve_top']);
+  expect(ctx.game.byId(spell.id).card.name).toBe(spell.name);
+});
+
+test('against Twins keeps the intended entry target through a reload',async()=>{
+  const ctx=match();
+  ctx.cards.offline=true;
+  ctx.game.startTurn();
+  ctx.game.endTurn();
+  const id=creature(ctx,'agent','Twins of Discord',8,6);
+  const card='Celebrate the Mountain-king';
+  ctx.cards.put({name:card,type_line:'Enchantment',oracle_text:'When this enchantment enters, exile up to one target nonland permanent an opponent controls.'});
+  await conversation(ctx,'I play a mountain and cast celebrate the mountain king against twins',['player_cast',{card,free:true}]);
+  reload(ctx);
+  expect(ctx.game.s.stack.at(-1).entryChoice).toBe(id);
+  expect(ctx.game.s.human.battlefield.some(c=>c.name.toLowerCase()==='mountain')).toBe(true);
+  const result=await runTool(ctx,'resolve_top',{});
+  expect(result).toContain('Twins of Discord ('+id+')');
+});
+
+test('Mauler discounts equip and Boots prevent blocking against a nonbasic land',async()=>{
+  const ctx=match();
+  const {game:g,cards}=ctx;
+  g.startTurn();
+  g.endTurn();
+  const attacker=creature(ctx,'human','Dwarven Mauler',2,1);
+  const blocker=creature(ctx,'agent','Twins of Discord',8,6);
+  const name="Trailblazer's Boots";
+  cards.put({name,type_line:'Artifact — Equipment',oracle_text:'Equipped creature has nonbasic landwalk.\nEquip {2}'});
+  cards.put({name:'Eldrazi Temple',type_line:'Land'});
+  g.playerPermanent({action:'add',name});
+  g.place('agent','battlefield',g.mk('Eldrazi Temple'));
+  g.attach(name,attacker,{side:'human'});
+  await runTool(ctx,'player_attack',{attackers:[attacker]});
+  await expect(runTool(ctx,'declare_blocks',{blocks:[{attacker,blocker}]})).rejects.toThrow(/block/);
+  g.moveCard('Eldrazi Temple','graveyard');
+  await runTool(ctx,'declare_blocks',{blocks:[{attacker,blocker}]});
+});
+
+test('catches a skipped equip without repeating the spell, land or mana payment',async()=>{
+  const ctx=match();
+  const {game:g,cards}=ctx;
+  cards.offline=true;
+  g.startTurn();
+  g.endTurn();
+  const id=creature(ctx,'human','Scout',1,1);
+  const card='Practice Sword';
+  cards.put({name:card,type_line:'Artifact — Equipment',mana_cost:'{1}',oracle_text:'Equip {1}'});
+  g.playerPermanent({action:'add',name:'Forest'});
+  const replies=[
+    {content:[{type:'tool_use',id:'cast',name:'player_cast',input:{card,pending:false}}]},
+    {content:[{type:'text',text:'Sword resolved. Anything else?'}]},
+    {content:[{type:'tool_use',id:'equip',name:'attach',input:{card,side:'player',to:id}}]},
+    {content:[{type:'text',text:'Scout has the Sword.'}]},
+  ];
+  const result=await runAgent({...ctx,llm:{create:async()=>replies.shift()}},
+    g.s.playerName+': Forest, cast Practice Sword and equip Scout.');
+  expect(result.entries.map(e=>e.text)).toEqual(['Scout has the Sword.']);
+  expect(result.actions.map(a=>a.tool)).toEqual(['player_cast','attach']);
+  expect(g.s.human.battlefield.filter(c=>c.tapped)).toHaveLength(2);
+  expect(g.s.human.battlefield.filter(c=>c.attachedTo===id)).toHaveLength(1);
+  expect(g.s.stack).toHaveLength(0);
+});
+
+test('an unanswered attack instruction cannot silently become a pass',async()=>{
+  const ctx=match();
+  ctx.game.startTurn();
+  ctx.game.endTurn();
+  const id=creature(ctx,'human','Scout',1,1);
+  const result=await conversation(ctx,'Scout attacks and I pass',['start_my_turn']);
+  expect(result.actions[0].error).toBe(true);
+  expect(ctx.game.s.active).toBe('human');
+  expect(ctx.game.byId(id).card.tapped).toBe(false);
+});
+
+test('one bounded retry leaves a missing cast explicit rather than claiming success',async()=>{
+  const ctx=match();
+  ctx.game.startTurn();
+  ctx.game.endTurn();
+  let count=0;
+  const llm={create:async()=>{ count++; return {content:[{type:'text',text:'Resolved.'}]}; }};
+  const result=await runAgent({...ctx,llm},ctx.game.s.playerName+': I cast Sol Ring.');
+  expect(count).toBe(2);
+  expect(result.entries.map(e=>e.text)).toEqual([expect.stringMatching(/haven’t recorded.*cast/)]);
+  expect(ctx.game.s.human.battlefield).toHaveLength(0);
+});

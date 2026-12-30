@@ -20,15 +20,20 @@ export function cast(g,side,ref,input,interactive) {
     throw new Error('Spell needs your turn and an empty stack, flash or explicit casting permission.');
   const counter = /^Counterspell$/i.test(name);
   const victim = counter && [...stack].reverse().find(x => !input.targets || [x.card.id,x.card.name].includes(input.targets));
-  const targetRef = input.attach_to || (!counter && input.targets);
+  // This choice is for the entry trigger. Losing it cannot counter the enchantment.
+  const entryTarget = /^when [^\n]*? enters(?: the battlefield)?,[^\n]*?\btarget\b/im.test(text);
+  const entryChoice = entryTarget ? input.targets || input.announcedTarget : undefined;
+  const targetRef = input.attach_to || (!counter && !entryChoice && (input.targets || (/\btarget\b/i.test(text) && input.announcedTarget)));
   const board = [...g.s.agent.battlefield,...g.s.human.battlefield];
   const matches = targetRef ? board.filter(c => c.id === targetRef.split(' ')[0] || c.name.toLowerCase() === targetRef.toLowerCase()) : [];
   if (matches.length > 1) throw new Error('Ambiguous spell target. Use a permanent ID.');
   const [target] = matches;
   const creature = /^(?:Enchant creature|Exile target creature\.)/im.test(text);
-  const spell = {side,card:{name},target:target?.id,creature,aura:!!input.attach_to,counter:victim?.card?.id};
+  const spell = {side,entryChoice,card:{name},target:target?.id,creature,aura:!!input.attach_to,counter:victim?.card?.id};
   if ((interactive || stack.length || input.resolves_to !== 'countered') && ((!target && (creature || input.attach_to)) || !legal(g,spell)))
     throw new Error('Illegal or missing spell target.');
+  const resolveNow = interactive && side === 'human' && input.pending === false &&
+    !stack.length && !input.resolves_to;
   const pending = interactive || stack.length > 0 || (input.pending && input.resolves_to !== 'countered');
   const stage = (card,zone,flashback,paid) => {
     (g.s.stack ||= []).push({...spell,card,zone,flashback,waiting:interactive && side === 'agent'});
@@ -37,6 +42,7 @@ export function cast(g,side,ref,input,interactive) {
   const options = {...input,resolvesTo:pending && input.resolves_to === 'countered' ? undefined : input.resolves_to,stage:pending?stage:undefined};
   const msg = side === 'agent' ? g.castSpell(ref,options) : g.playerCast(ref,options);
   if (counter && !victim) throw new Error('Counterspell needs a pending spell target.');
+  if (resolveNow) return msg+' '+resolveTop(g);
   if (!pending && input.attach_to && input.resolves_to !== 'countered') {
     const entered = g.s[side].battlefield.find(c => !board.includes(c) && c.name === name);
     if (entered) return msg+' '+g.attach(entered.id,target.id,{side,free:true});
@@ -65,6 +71,13 @@ export function resolveTop(g) {
     }
   }
   g.place(side,zone,card);
+  if (spell.entryChoice && zone === 'battlefield') {
+    const opponent = side === 'human' ? 'agent' : 'human';
+    const permanent = g.s[opponent].battlefield.find(c => c.id === spell.entryChoice);
+    result += permanent && legal(g,{...spell,target:permanent.id})
+      ? ' Declared entry target: '+permanent.name+' ('+permanent.id+'). Use this choice for the entry trigger if legal. Do not ask again.'
+      : ' Check the announced entry choice '+spell.entryChoice+' before resolving the trigger.';
+  }
   if (spell.aura && zone === 'battlefield') result += g.attach(card.id,target,{side,free:true});
   return g.log(side === 'human'?'player':'agent',card.name+' resolved to '+zone+'.'+result);
 }
